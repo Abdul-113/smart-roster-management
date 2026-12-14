@@ -63,6 +63,17 @@ from roster_core.rules import (
     satisfies_weekly_off,
     shifts_compatible_same_day,
 )
+from roster_core.sample_data import (
+    PlantedConflict,
+    SampleDataset,
+    build_sample_dataset,
+)
+from roster_core.solver import (
+    CoverageGap,
+    SolveOptions,
+    SolveResult,
+    solve_roster,
+)
 from roster_core.validator import (
     BreachOverride,
     PendingCheck,
@@ -82,6 +93,7 @@ __all__ = [
     "CalendarWeek",
     "CompOffCredit",
     "CompOffStatus",
+    "CoverageGap",
     "CoverageRule",
     "DomainConfig",
     "Duty",
@@ -92,6 +104,7 @@ __all__ = [
     "LeaveType",
     "MonthWeeks",
     "PendingCheck",
+    "PlantedConflict",
     "Pod",
     "Process",
     "RosterDay",
@@ -99,7 +112,10 @@ __all__ = [
     "RosterInput",
     "RosterPlan",
     "RosterStatus",
+    "SampleDataset",
     "Shift",
+    "SolveOptions",
+    "SolveResult",
     "SolverStatus",
     "ValidationResult",
     "Violation",
@@ -107,6 +123,7 @@ __all__ = [
     "ViolationSeverity",
     "WeekOffPreference",
     "build_demand_map",
+    "build_sample_dataset",
     "classify_month_weeks",
     "compoff_credits_cover_leave",
     "compute_compoff_expiry",
@@ -139,5 +156,6 @@ __all__ = [
     "required_prior_days_start",
     "satisfies_weekly_off",
     "shifts_compatible_same_day",
+    "solve_roster",
     "validate_roster",
 ]
