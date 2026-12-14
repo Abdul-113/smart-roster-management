@@ -69,9 +69,12 @@ from roster_core.sample_data import (
     build_sample_dataset,
 )
 from roster_core.solver import (
+    AssignmentChange,
     CoverageGap,
+    RepairResult,
     SolveOptions,
     SolveResult,
+    repair_roster,
     solve_roster,
 )
 from roster_core.validator import (
@@ -86,6 +89,7 @@ from roster_core.validator import (
 
 __all__ = [
     "Assignment",
+    "AssignmentChange",
     "AssignmentRole",
     "BackupCheckResult",
     "Brand",
@@ -107,6 +111,7 @@ __all__ = [
     "PlantedConflict",
     "Pod",
     "Process",
+    "RepairResult",
     "RosterDay",
     "RosterDayStatus",
     "RosterInput",
@@ -151,6 +156,7 @@ __all__ = [
     "month_dates",
     "parse_operating_weekdays",
     "precheck_feasibility",
+    "repair_roster",
     "required_compoff_credits_for_leave",
     "required_headcount",
     "required_prior_days_start",

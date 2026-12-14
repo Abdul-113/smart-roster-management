@@ -1,9 +1,12 @@
 """OR-Tools CP-SAT scheduling engine (M3).
 
-Generates complete monthly rosters from M1 domain inputs while enforcing H1-H4,
-C2-C4 (with explicit lock-forced breach isolation), and C1 shortfall minimization
-followed by S2 primary-before-backup preference. Every generated roster is
-independently validated by the M2 validator.
+Generates complete monthly rosters from M1 domain inputs using two-phase
+optimization: Phase 1 minimizes C1 coverage shortfall strictly first; Phase 2
+fixes the Phase 1 shortfall bound and optimizes S2 (primary before backup),
+S1 (preferred weekly-off day), S3 (stable weekly-off pattern), and S5 (minimal
+change during repair). Advanced fairness (S4) remains deferred.
+
+Every generated or repaired roster is independently validated by M2.
 """
 
 from __future__ import annotations
@@ -20,7 +23,6 @@ from roster_core.models import (
     AssignmentRole,
     Duty,
     Employee,
-    Process,
     RosterDay,
     RosterDayStatus,
     RosterInput,
@@ -55,15 +57,20 @@ class SolveOptions:
     """Configurable CP-SAT solver parameters and preference weights."""
 
     time_limit_seconds: float = 15.0
-    num_search_workers: int = 4
+    num_search_workers: int = 1
     random_seed: int | None = 42
     locks: Mapping[tuple[int, date], RosterDay] = field(default_factory=dict)
+    frozen_days: Mapping[tuple[int, date], RosterDay] = field(default_factory=dict)
     published_baseline: RosterPlan | None = None
     overrides: Mapping[str, BreachOverride] = field(default_factory=dict)
+    enable_preference_optimization: bool = True
     primary_duty_cost: int = 0
     backup_duty_cost: int = 10
-    off_on_holiday_or_leave_penalty: int = 0
-    repair_change_penalty: int = 5
+    s1_preferred_off_weight: int = 5
+    s3_stability_weight: int = 10
+    off_on_holiday_or_leave_penalty: int = 1
+    repair_day_change_penalty: int = 20
+    repair_duty_change_penalty: int = 10
 
 
 @dataclass(frozen=True)
@@ -95,6 +102,33 @@ class SolveResult:
     total_shortfall: int
     coverage_gaps: tuple[CoverageGap, ...]
     has_usable_solution: bool
+
+
+@dataclass(frozen=True)
+class AssignmentChange:
+    """Single employee-date diff between published roster and repaired draft."""
+
+    employee_id: int
+    on_date: date
+    previous_status: RosterDayStatus | None
+    new_status: RosterDayStatus
+    previous_is_weekly_off: bool | None
+    new_is_weekly_off: bool
+    previous_process_ids: tuple[int, ...]
+    new_process_ids: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class RepairResult:
+    """Outcome of repairing a published roster under updated availability/rules."""
+
+    original_published_plan: RosterPlan
+    repaired_draft_plan: RosterPlan | None
+    effective_from: date
+    solve_result: SolveResult
+    changed_assignments: tuple[AssignmentChange, ...]
+    unchanged_assignments: tuple[tuple[int, date], ...]
+    newly_created_gaps: tuple[CoverageGap, ...]
 
 
 def _cp_status_name(cp_status: int) -> str:
@@ -138,11 +172,24 @@ def _explain_gap(
     )
 
 
+def _merge_constraints_map(
+    locks: Mapping[tuple[int, date], RosterDay],
+    frozen_days: Mapping[tuple[int, date], RosterDay],
+) -> dict[tuple[int, date], tuple[RosterDay, bool]]:
+    """Combine manual locks and frozen historical days into (RosterDay, is_full_day_fixed)."""
+    merged: dict[tuple[int, date], tuple[RosterDay, bool]] = {}
+    for key, rd in frozen_days.items():
+        merged[key] = (rd, True)
+    for key, rd in locks.items():
+        merged[key] = (rd, bool(rd.locked))
+    return merged
+
+
 def solve_roster(
     roster_input: RosterInput,
     options: SolveOptions | None = None,
 ) -> SolveResult:
-    """Solve a monthly roster with OR-Tools CP-SAT and validate with M2."""
+    """Solve a monthly roster with two-phase OR-Tools CP-SAT and validate with M2."""
     opts = options or SolveOptions()
     start_time = time_module.perf_counter()
 
@@ -154,6 +201,8 @@ def solve_roster(
     holiday_dates = {h.on_date for h in roster_input.holidays}
     all_days = month_dates(roster_input.month_start, roster_input.month_end)
     config = roster_input.config
+
+    fixed_map = _merge_constraints_map(opts.locks, opts.frozen_days)
 
     demand = build_demand_map(
         roster_input.month_start,
@@ -170,7 +219,6 @@ def solve_roster(
     assign_var: dict[tuple[int, int, date], cp_model.IntVar] = {}
     assign_role_map: dict[tuple[int, int, date], AssignmentRole] = {}
 
-    # Precompute daily employee eligibility & status constraints (H1, H2, H4)
     active_map: dict[tuple[int, date], bool] = {}
     leave_map: dict[tuple[int, date], object] = {}
     holiday_off_map: dict[tuple[int, date], bool] = {}
@@ -186,7 +234,10 @@ def solve_roster(
             leave_map[(emp.id, day)] = approved_leave
             holiday_off_map[(emp.id, day)] = holiday_off
 
-            lock_rd = opts.locks.get((emp.id, day))
+            fixed_entry = fixed_map.get((emp.id, day))
+            fixed_rd = fixed_entry[0] if fixed_entry is not None else None
+            full_day_fixed = fixed_entry[1] if fixed_entry is not None else False
+
             w_var = model.NewBoolVar(f"w_{emp.id}_{day.isoformat()}")
             wo_var = model.NewBoolVar(f"wo_{emp.id}_{day.isoformat()}")
             work[(emp.id, day)] = w_var
@@ -195,47 +246,43 @@ def solve_roster(
             if not active:
                 model.Add(w_var == 0)
                 model.Add(wo_var == 0)
-                if lock_rd is not None and lock_rd.locked and (
-                    lock_rd.status != RosterDayStatus.INACTIVE or lock_rd.duties or lock_rd.is_weekly_off
+                if full_day_fixed and fixed_rd is not None and (
+                    fixed_rd.status != RosterDayStatus.INACTIVE
+                    or fixed_rd.duties
+                    or fixed_rd.is_weekly_off
                 ):
-                    # Locked active state on inactive employee violates H2 -> infeasible
                     model.Add(w_var == 1)
                 continue
 
             if approved_leave is not None or holiday_off:
-                # H1 & H2: cannot work on approved leave/comp-off or when holiday-off
                 model.Add(w_var == 0)
 
-            # A day cannot normally be both WORKING and is_weekly_off unless a manual lock forces both.
             if not (
-                lock_rd is not None
-                and lock_rd.locked
-                and lock_rd.status == RosterDayStatus.WORKING
-                and lock_rd.is_weekly_off
+                full_day_fixed
+                and fixed_rd is not None
+                and fixed_rd.status == RosterDayStatus.WORKING
+                and fixed_rd.is_weekly_off
             ):
                 model.Add(w_var + wo_var <= 1)
 
-            # Enforce immutable manual day locks (H4)
-            if lock_rd is not None and lock_rd.locked:
-                if lock_rd.status == RosterDayStatus.WORKING:
+            if full_day_fixed and fixed_rd is not None:
+                if fixed_rd.status == RosterDayStatus.WORKING:
                     model.Add(w_var == 1)
-                    if not lock_rd.duties:
-                        # Locked WORKING with zero duties violates day state -> infeasible
+                    if not fixed_rd.duties:
                         model.Add(w_var == 0)
                 else:
                     model.Add(w_var == 0)
-                model.Add(wo_var == (1 if lock_rd.is_weekly_off else 0))
+                model.Add(wo_var == (1 if fixed_rd.is_weekly_off else 0))
 
-            # Eligible assignment variables for this (emp, day)
             emp_day_vars: list[cp_model.IntVar] = []
             locked_duty_procs = (
-                {d.process_id for d in lock_rd.duties if lock_rd.locked or d.locked}
-                if lock_rd is not None
+                {d.process_id for d in fixed_rd.duties if full_day_fixed or d.locked}
+                if fixed_rd is not None
                 else set()
             )
-            all_locked_day_procs = (
-                {d.process_id for d in lock_rd.duties}
-                if (lock_rd is not None and lock_rd.locked)
+            all_fixed_day_procs = (
+                {d.process_id for d in fixed_rd.duties}
+                if (full_day_fixed and fixed_rd is not None)
                 else set()
             )
 
@@ -245,9 +292,7 @@ def solve_roster(
                     continue
                 eligible = eligible_assignments(proc.id, day, roster_input.assignments, emp_by_id)
                 emp_eligible = [a for a in eligible if a.employee_id == emp.id]
-                if not emp_eligible:
-                    continue
-                if approved_leave is not None:
+                if not emp_eligible or approved_leave is not None:
                     continue
 
                 best_role = (
@@ -261,17 +306,16 @@ def solve_roster(
                 emp_day_vars.append(a_var)
                 model.Add(a_var <= w_var)
 
-                if lock_rd is not None:
-                    if lock_rd.locked:
-                        if lock_rd.status == RosterDayStatus.WORKING:
-                            model.Add(a_var == (1 if proc.id in all_locked_day_procs else 0))
+                if fixed_rd is not None:
+                    if full_day_fixed:
+                        if fixed_rd.status == RosterDayStatus.WORKING:
+                            model.Add(a_var == (1 if proc.id in all_fixed_day_procs else 0))
                         else:
                             model.Add(a_var == 0)
                     elif proc.id in locked_duty_procs:
                         model.Add(a_var == 1)
                         model.Add(w_var == 1)
 
-            # If a manual lock requires a process that has no eligible assign_var, model is H1/H2 infeasible!
             for locked_pid in locked_duty_procs:
                 if (emp.id, locked_pid, day) not in assign_var:
                     model.Add(w_var == 1)
@@ -296,7 +340,6 @@ def solve_roster(
                 )
                 cap = employee_daily_capacity(emp, config)
                 if locked_load > cap:
-                    # Only the locked duties are allowed; solver cannot add any unlocked duty.
                     for proc, a_var in eligible_proc_vars:
                         if proc.id not in locked_duty_procs:
                             model.Add(a_var == 0)
@@ -305,7 +348,7 @@ def solve_roster(
                         sum(proc.load_units * a_var for proc, a_var in eligible_proc_vars) <= cap
                     )
 
-            # H3: Same-day shift compatibility (same shift allowed; distinct overlapping shifts forbidden)
+            # H3: Same-day shift compatibility
             day_procs = [p for p in roster_input.processes if (emp.id, p.id, day) in assign_var]
             for idx, proc_a in enumerate(day_procs):
                 shift_a = shift_by_id.get(proc_a.shift_id)
@@ -326,7 +369,7 @@ def solve_roster(
                             <= 1
                         )
 
-    # H3: Consecutive-day shift rest compatibility (including prior_days -> month_start)
+    # H3: Consecutive-day shift rest compatibility
     for emp in roster_input.employees:
         for day in all_days:
             prev_day = day - timedelta(days=1)
@@ -389,13 +432,16 @@ def solve_roster(
                         prior_offs += 1
                 else:
                     in_month_wo_vars.append(is_wo[(emp.id, d)])
-                    lock_rd = opts.locks.get((emp.id, d))
-                    if lock_rd is not None and lock_rd.locked:
-                        if lock_rd.is_weekly_off:
+                    fixed_entry = fixed_map.get((emp.id, d))
+                    if fixed_entry is not None:
+                        fixed_rd, full_fixed = fixed_entry
+                        if full_fixed:
+                            if fixed_rd.is_weekly_off:
+                                max_possible_in_month_offs += 1
+                        elif any(duty.locked for duty in fixed_rd.duties):
+                            pass
+                        else:
                             max_possible_in_month_offs += 1
-                    elif lock_rd is not None and any(duty.locked for duty in lock_rd.duties):
-                        # Locked working duty blocks weekly off on that day.
-                        pass
                     else:
                         max_possible_in_month_offs += 1
 
@@ -420,15 +466,15 @@ def solve_roster(
                         prior_working += 1
                 else:
                     in_month_work_vars.append(work[(emp.id, wd)])
-                    lock_rd = opts.locks.get((emp.id, wd))
-                    if lock_rd is not None and (
-                        (lock_rd.locked and lock_rd.status == RosterDayStatus.WORKING)
-                        or any(duty.locked for duty in lock_rd.duties)
-                    ):
-                        forced_in_month += 1
+                    fixed_entry = fixed_map.get((emp.id, wd))
+                    if fixed_entry is not None:
+                        fixed_rd, full_fixed = fixed_entry
+                        if (full_fixed and fixed_rd.status == RosterDayStatus.WORKING) or any(
+                            duty.locked for duty in fixed_rd.duties
+                        ):
+                            forced_in_month += 1
 
             forced_total = prior_working + forced_in_month
-            # Allow > limit ONLY when locks + prior days force every day in this exact window.
             effective_limit = max(limit, min(window_size, forced_total))
             if in_month_work_vars:
                 model.Add(prior_working + sum(in_month_work_vars) <= effective_limit)
@@ -441,29 +487,29 @@ def solve_roster(
             for emp in roster_input.employees
             if (emp.id, proc_id, day) in assign_var
         ]
-        locked_on_proc_day = sum(
+        fixed_on_proc_day = sum(
             1
             for emp in roster_input.employees
-            if (emp.id, day) in opts.locks
+            if (emp.id, day) in fixed_map
             and any(
-                d.process_id == proc_id and (opts.locks[(emp.id, day)].locked or d.locked)
-                for d in opts.locks[(emp.id, day)].duties
+                d.process_id == proc_id and (fixed_map[(emp.id, day)][1] or d.locked)
+                for d in fixed_map[(emp.id, day)][0].duties
             )
         )
         if min_staff == 0:
             if eligible_vars:
-                model.Add(sum(eligible_vars) <= locked_on_proc_day)
+                model.Add(sum(eligible_vars) <= fixed_on_proc_day)
             continue
 
         sf_var = model.NewIntVar(0, min_staff, f"sf_{proc_id}_{day.isoformat()}")
         shortfall_vars[(proc_id, day)] = sf_var
         if eligible_vars:
             model.Add(sum(eligible_vars) + sf_var >= min_staff)
-            model.Add(sum(eligible_vars) <= max(min_staff, locked_on_proc_day))
+            model.Add(sum(eligible_vars) <= max(min_staff, fixed_on_proc_day))
         else:
             model.Add(sf_var == min_staff)
 
-    # Phase 1: Minimize total C1 coverage shortfall strictly first (unit weights, no big-M).
+    # Phase 1: Minimize total C1 coverage shortfall strictly first.
     total_sf_expr = sum(shortfall_vars.values()) if shortfall_vars else 0
     model.Minimize(total_sf_expr)
 
@@ -498,40 +544,135 @@ def solve_roster(
             has_usable_solution=False,
         )
 
-    # Save Phase 1 solution so we never lose a usable incumbent even if Phase 2 times out.
     best_shortfall = sum(int(solver.Value(sf)) for sf in shortfall_vars.values())
     saved_work = {k: solver.BooleanValue(v) for k, v in work.items()}
     saved_wo = {k: solver.BooleanValue(v) for k, v in is_wo.items()}
     saved_assign = {k: solver.BooleanValue(v) for k, v in assign_var.items()}
     phase1_optimal = cp_status == cp_model.OPTIMAL
 
-    # Phase 2: Optimize S2 (primary before backup) & minimal tie-breakers within shortfall bound.
+    # Phase 2: Fix optimal/best Phase 1 coverage shortfall, then optimize S2, S1, S3, and S5.
     preference_terms: list[cp_model.LinearExpr] = []
-    for (emp_id, proc_id, day), a_var in assign_var.items():
-        role = assign_role_map[(emp_id, proc_id, day)]
-        weight = opts.primary_duty_cost if role == AssignmentRole.PRIMARY else opts.backup_duty_cost
-        if weight:
-            preference_terms.append(weight * a_var)
+    if opts.enable_preference_optimization:
+        # S2: Primary before backup
+        for (emp_id, proc_id, day), a_var in assign_var.items():
+            role = assign_role_map[(emp_id, proc_id, day)]
+            weight = opts.primary_duty_cost if role == AssignmentRole.PRIMARY else opts.backup_duty_cost
+            if weight:
+                preference_terms.append(weight * a_var)
 
-    for emp in roster_input.employees:
-        for day in all_days:
-            if leave_map[(emp.id, day)] is not None or holiday_off_map[(emp.id, day)]:
-                if opts.off_on_holiday_or_leave_penalty:
-                    preference_terms.append(opts.off_on_holiday_or_leave_penalty * is_wo[(emp.id, day)])
+        # S1: Preferred weekly-off weekday
+        if opts.s1_preferred_off_weight > 0:
+            pref_weight_by_emp_wd: dict[tuple[int, int], int] = {}
+            for pref in roster_input.preferences:
+                key = (pref.employee_id, pref.weekday)
+                pref_weight_by_emp_wd[key] = max(pref_weight_by_emp_wd.get(key, 0), pref.weight)
 
-            if opts.published_baseline is not None and opts.repair_change_penalty:
-                base_rd = opts.published_baseline.days.get((emp.id, day))
-                if base_rd is not None:
-                    base_working = 1 if base_rd.status == RosterDayStatus.WORKING else 0
-                    if base_working == 1:
-                        preference_terms.append(opts.repair_change_penalty * (1 - work[(emp.id, day)]))
-                    else:
-                        preference_terms.append(opts.repair_change_penalty * work[(emp.id, day)])
+            for emp in roster_input.employees:
+                for day in all_days:
+                    pref_w = pref_weight_by_emp_wd.get((emp.id, day.weekday()), 0)
+                    if pref_w > 0 and active_map[(emp.id, day)]:
+                        preference_terms.append(
+                            (opts.s1_preferred_off_weight * pref_w) * work[(emp.id, day)]
+                        )
+
+        # S3: Stable weekly-off weekday pattern across consecutive full-employment evaluable weeks
+        if opts.s3_stability_weight > 0:
+            for emp in roster_input.employees:
+                prev_full_week = None
+                for week in month_weeks.evaluable_weeks:
+                    if not is_full_employment_week(emp, week):
+                        prev_full_week = None
+                        continue
+                    if prev_full_week is not None:
+                        pattern_changed = model.NewBoolVar(
+                            f"s3_chg_{emp.id}_{week.week_start.isoformat()}"
+                        )
+                        prev_by_wd = {d.weekday(): d for d in prev_full_week.dates}
+                        curr_by_wd = {d.weekday(): d for d in week.dates}
+
+                        for wd in range(7):
+                            pd = prev_by_wd[wd]
+                            cd = curr_by_wd[wd]
+                            prev_expr: cp_model.LinearExpr | int = (
+                                (1 if (roster_input.prior_days.get((emp.id, pd)) and roster_input.prior_days[(emp.id, pd)].is_weekly_off) else 0)
+                                if pd < roster_input.month_start
+                                else is_wo[(emp.id, pd)]
+                            )
+                            curr_expr: cp_model.LinearExpr | int = (
+                                (1 if (roster_input.prior_days.get((emp.id, cd)) and roster_input.prior_days[(emp.id, cd)].is_weekly_off) else 0)
+                                if cd < roster_input.month_start
+                                else is_wo[(emp.id, cd)]
+                            )
+                            if isinstance(prev_expr, int) and isinstance(curr_expr, int):
+                                if prev_expr != curr_expr:
+                                    model.Add(pattern_changed == 1)
+                            else:
+                                diff_wd = model.NewBoolVar(
+                                    f"s3_diff_{emp.id}_{week.week_start.isoformat()}_{wd}"
+                                )
+                                model.Add(diff_wd >= prev_expr - curr_expr)
+                                model.Add(diff_wd >= curr_expr - prev_expr)
+                                model.Add(pattern_changed >= diff_wd)
+
+                        preference_terms.append(opts.s3_stability_weight * pattern_changed)
+                    prev_full_week = week
+
+        # Optional holiday/leave WO tie-breaker + S5 minimal change from published baseline
+        for emp in roster_input.employees:
+            for day in all_days:
+                if (
+                    opts.off_on_holiday_or_leave_penalty > 0
+                    and (leave_map[(emp.id, day)] is not None or holiday_off_map[(emp.id, day)])
+                ):
+                    preference_terms.append(
+                        opts.off_on_holiday_or_leave_penalty * is_wo[(emp.id, day)]
+                    )
+
+                if opts.published_baseline is not None:
+                    base_rd = opts.published_baseline.days.get((emp.id, day))
+                    if base_rd is not None:
+                        if opts.repair_day_change_penalty > 0:
+                            base_working = 1 if base_rd.status == RosterDayStatus.WORKING else 0
+                            if base_working == 1:
+                                preference_terms.append(
+                                    opts.repair_day_change_penalty * (1 - work[(emp.id, day)])
+                                )
+                            else:
+                                preference_terms.append(
+                                    opts.repair_day_change_penalty * work[(emp.id, day)]
+                                )
+                            base_wo = 1 if base_rd.is_weekly_off else 0
+                            if base_wo == 1:
+                                preference_terms.append(
+                                    opts.repair_day_change_penalty * (1 - is_wo[(emp.id, day)])
+                                )
+                            else:
+                                preference_terms.append(
+                                    opts.repair_day_change_penalty * is_wo[(emp.id, day)]
+                                )
+
+                        if opts.repair_duty_change_penalty > 0:
+                            base_procs = {d.process_id for d in base_rd.duties}
+                            for proc in roster_input.processes:
+                                a_var = assign_var.get((emp.id, proc.id, day))
+                                if a_var is None:
+                                    continue
+                                if proc.id in base_procs:
+                                    preference_terms.append(
+                                        opts.repair_duty_change_penalty * (1 - a_var)
+                                    )
+                                else:
+                                    preference_terms.append(
+                                        opts.repair_duty_change_penalty * a_var
+                                    )
 
     remaining_budget = total_budget - (time_module.perf_counter() - start_time)
     if preference_terms and remaining_budget > 0.05:
         if shortfall_vars:
-            model.Add(sum(shortfall_vars.values()) <= best_shortfall)
+            if phase1_optimal:
+                model.Add(sum(shortfall_vars.values()) == best_shortfall)
+            else:
+                model.Add(sum(shortfall_vars.values()) <= best_shortfall)
         for k, v in work.items():
             model.AddHint(v, 1 if saved_work[k] else 0)
         for k, v in is_wo.items():
@@ -558,7 +699,6 @@ def solve_roster(
                 cp_status = cp_model.FEASIBLE
             cp_status_name = _cp_status_name(cp_status)
         else:
-            # Phase 2 timed out without improving on the hinted incumbent -> keep Phase 1 incumbent.
             cp_status = cp_model.FEASIBLE
             cp_status_name = _cp_status_name(cp_status)
 
@@ -569,24 +709,25 @@ def solve_roster(
     for emp in roster_input.employees:
         for day in all_days:
             lock_rd = opts.locks.get((emp.id, day))
+            frozen_rd = opts.frozen_days.get((emp.id, day))
             if not active_map[(emp.id, day)]:
                 days[(emp.id, day)] = RosterDay(
                     employee_id=emp.id,
                     on_date=day,
                     status=RosterDayStatus.INACTIVE,
                     is_weekly_off=False,
-                    locked=bool(lock_rd and lock_rd.locked),
+                    locked=bool((lock_rd and lock_rd.locked) or (frozen_rd and frozen_rd.locked)),
                 )
                 continue
 
             is_working = saved_work[(emp.id, day)]
             wo_flag = saved_wo[(emp.id, day)]
-            day_locked = bool(lock_rd and lock_rd.locked)
-            locked_duty_pids = (
-                {d.process_id for d in lock_rd.duties if d.locked}
-                if lock_rd is not None
-                else set()
-            )
+            day_locked = bool((lock_rd and lock_rd.locked) or (frozen_rd and frozen_rd.locked))
+            locked_duty_pids: set[int] = set()
+            if lock_rd is not None:
+                locked_duty_pids.update(d.process_id for d in lock_rd.duties if d.locked)
+            if frozen_rd is not None:
+                locked_duty_pids.update(d.process_id for d in frozen_rd.duties if d.locked)
 
             if is_working:
                 duties: list[Duty] = []
@@ -621,7 +762,6 @@ def solve_roster(
                 elif wo_flag:
                     status = RosterDayStatus.WEEKLY_OFF
                 else:
-                    # Non-working off day (neither approved leave nor holiday-off)
                     status = RosterDayStatus.WEEKLY_OFF
                     wo_flag = True
 
@@ -641,7 +781,6 @@ def solve_roster(
         prior_days=dict(roster_input.prior_days),
     )
 
-    # Compute application-level solver status & gaps from M2 independent validation!
     claimed_status = (
         SolverStatus.PARTIAL_WITH_GAPS
         if best_shortfall > 0
@@ -657,7 +796,6 @@ def solve_roster(
         claimed_solver_status=claimed_status,
     )
 
-    # Derive authoritative coverage gaps from M2 recomputed coverage & C1 breaches!
     gaps: list[CoverageGap] = []
     for (proc_id, day), min_staff in sorted(demand.items(), key=lambda item: (item[0][1], item[0][0])):
         actual = validation_result.recomputed_coverage.get((proc_id, day), 0)
@@ -697,4 +835,126 @@ def solve_roster(
         total_shortfall=total_shortfall,
         coverage_gaps=tuple(gaps),
         has_usable_solution=True,
+    )
+
+
+def repair_roster(
+    published_plan: RosterPlan,
+    updated_input: RosterInput,
+    *,
+    effective_from: date | None = None,
+    locks: Mapping[tuple[int, date], RosterDay] | None = None,
+    options: SolveOptions | None = None,
+) -> RepairResult:
+    """Repair a published roster from effective_from onward, preserving past dates and locks.
+
+    Never modifies published_plan. Returns a RepairResult containing a proposed new draft
+    RosterPlan, M2 validation result, diff of changed/unchanged assignments, and newly
+    created coverage gaps.
+    """
+    repair_start = effective_from or updated_input.month_start
+    base_opts = options or SolveOptions()
+
+    frozen_past: dict[tuple[int, date], RosterDay] = {}
+    preserved_locks: dict[tuple[int, date], RosterDay] = {}
+
+    for key, rd in published_plan.days.items():
+        _, day = key
+        if day < repair_start:
+            frozen_past[key] = rd
+            if rd.locked or any(d.locked for d in rd.duties):
+                preserved_locks[key] = rd
+        elif rd.locked or any(d.locked for d in rd.duties):
+            preserved_locks[key] = rd
+
+    for key, rd in base_opts.locks.items():
+        preserved_locks[key] = rd
+    if locks:
+        for key, rd in locks.items():
+            preserved_locks[key] = rd
+
+    repair_opts = SolveOptions(
+        time_limit_seconds=base_opts.time_limit_seconds,
+        num_search_workers=base_opts.num_search_workers,
+        random_seed=base_opts.random_seed,
+        locks=preserved_locks,
+        frozen_days=frozen_past,
+        published_baseline=published_plan,
+        overrides=base_opts.overrides,
+        enable_preference_optimization=base_opts.enable_preference_optimization,
+        primary_duty_cost=base_opts.primary_duty_cost,
+        backup_duty_cost=base_opts.backup_duty_cost,
+        s1_preferred_off_weight=base_opts.s1_preferred_off_weight,
+        s3_stability_weight=base_opts.s3_stability_weight,
+        off_on_holiday_or_leave_penalty=base_opts.off_on_holiday_or_leave_penalty,
+        repair_day_change_penalty=base_opts.repair_day_change_penalty,
+        repair_duty_change_penalty=base_opts.repair_duty_change_penalty,
+    )
+
+    solve_result = solve_roster(updated_input, repair_opts)
+    repaired_plan = solve_result.roster_plan
+    if repaired_plan is None:
+        return RepairResult(
+            original_published_plan=published_plan,
+            repaired_draft_plan=None,
+            effective_from=repair_start,
+            solve_result=solve_result,
+            changed_assignments=(),
+            unchanged_assignments=(),
+            newly_created_gaps=(),
+        )
+
+    changed: list[AssignmentChange] = []
+    unchanged: list[tuple[int, date]] = []
+    for emp in updated_input.employees:
+        for day in month_dates(updated_input.month_start, updated_input.month_end):
+            key = (emp.id, day)
+            prev_rd = published_plan.days.get(key)
+            curr_rd = repaired_plan.days.get(key)
+            if curr_rd is None:
+                continue
+            prev_procs = tuple(sorted(d.process_id for d in prev_rd.duties)) if prev_rd else ()
+            curr_procs = tuple(sorted(d.process_id for d in curr_rd.duties))
+            if (
+                prev_rd is None
+                or prev_rd.status != curr_rd.status
+                or prev_rd.is_weekly_off != curr_rd.is_weekly_off
+                or prev_procs != curr_procs
+            ):
+                changed.append(
+                    AssignmentChange(
+                        employee_id=emp.id,
+                        on_date=day,
+                        previous_status=prev_rd.status if prev_rd else None,
+                        new_status=curr_rd.status,
+                        previous_is_weekly_off=prev_rd.is_weekly_off if prev_rd else None,
+                        new_is_weekly_off=curr_rd.is_weekly_off,
+                        previous_process_ids=prev_procs,
+                        new_process_ids=curr_procs,
+                    )
+                )
+            else:
+                unchanged.append(key)
+
+    # Identify coverage gaps newly created compared to the original published roster's staffing.
+    newly_created: list[CoverageGap] = []
+    for gap in solve_result.coverage_gaps:
+        orig_assigned = sum(
+            1
+            for emp in updated_input.employees
+            if (emp.id, gap.on_date) in published_plan.days
+            and published_plan.days[(emp.id, gap.on_date)].status == RosterDayStatus.WORKING
+            and any(d.process_id == gap.process_id for d in published_plan.days[(emp.id, gap.on_date)].duties)
+        )
+        if gap.shortfall > max(0, gap.required - orig_assigned):
+            newly_created.append(gap)
+
+    return RepairResult(
+        original_published_plan=published_plan,
+        repaired_draft_plan=repaired_plan,
+        effective_from=repair_start,
+        solve_result=solve_result,
+        changed_assignments=tuple(changed),
+        unchanged_assignments=tuple(unchanged),
+        newly_created_gaps=tuple(newly_created),
     )

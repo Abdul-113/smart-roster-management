@@ -36,10 +36,11 @@ from roster_core.models import (  # noqa: E402
     SolverStatus,
     ViolationCode,
     ViolationSeverity,
+    WeekOffPreference,
 )
 from roster_core.rules import month_dates  # noqa: E402
 from roster_core.sample_data import build_sample_dataset  # noqa: E402
-from roster_core.solver import SolveOptions, solve_roster  # noqa: E402
+from roster_core.solver import SolveOptions, repair_roster, solve_roster  # noqa: E402
 
 ALL_WEEKDAYS = frozenset(range(7))
 MON_TO_SAT = frozenset(range(6))
@@ -58,6 +59,7 @@ def _base_input(
     holidays: tuple[Holiday, ...] = (),
     leave_requests: tuple[LeaveRequest, ...] = (),
     compoff_credits: tuple[CompOffCredit, ...] = (),
+    preferences: tuple[WeekOffPreference, ...] = (),
     prior_days: dict[tuple[int, date], RosterDay] | None = None,
 ) -> RosterInput:
     return RosterInput(
@@ -73,6 +75,7 @@ def _base_input(
         holidays=holidays,
         leave_requests=leave_requests,
         compoff_credits=compoff_credits,
+        preferences=preferences,
         prior_days=prior_days or {},
         config=DomainConfig(),
     )
@@ -342,6 +345,200 @@ def test_timeout_unknown_without_incumbent_and_feasible_status_handling() -> Non
     assert res_feasible.total_shortfall == 0
     assert res_feasible.validation_result is not None
     assert res_feasible.validation_result.can_publish is True
+
+
+# ---------------------------------------------------------------------------
+# 2b. S1 & S3 preference optimization (two-phase) and repair mode (S5)
+# ---------------------------------------------------------------------------
+
+
+def test_preference_optimization_satisfies_s1_and_s3_without_sacrificing_c1() -> None:
+    # 4 full Mon-Sun weeks (Jan 4 .. Jan 31, 2027)
+    month_start, month_end = date(2027, 1, 4), date(2027, 1, 31)
+    e1 = Employee(1, 1, "Primary")
+    e2 = Employee(2, 1, "Backup")
+    p1 = Process(10, 1, 1, "CS", ALL_WEEKDAYS, False, load_units=50)
+    assignments = (
+        Assignment(1, 1, 10, AssignmentRole.PRIMARY),
+        Assignment(2, 2, 10, AssignmentRole.BACKUP),
+    )
+    rules = (CoverageRule(1, 10, min_staff=1),)
+    # Primary prefers Wednesday (2) off; Backup prefers Saturday (5) off.
+    prefs = (
+        WeekOffPreference(1, 1, weekday=2, weight=1),
+        WeekOffPreference(2, 2, weekday=5, weight=1),
+    )
+    roster_in = _base_input(
+        month_start, month_end, (e1, e2), (p1,), assignments, rules, preferences=prefs
+    )
+
+    res = solve_roster(roster_in, SolveOptions(time_limit_seconds=10.0, num_search_workers=1))
+    assert res.solver_status == SolverStatus.OPTIMAL
+    assert res.total_shortfall == 0
+    assert res.validation_result is not None
+    assert res.validation_result.can_publish is True
+
+    pref_codes = Counter(v.code for v in res.validation_result.preference_violations)
+    assert pref_codes[ViolationCode.S1_PREFERRED_OFF_UNMET] == 0
+    assert pref_codes[ViolationCode.S3_UNSTABLE_WEEKOFF_PATTERN] == 0
+
+    # Now verify C1 ALWAYS beats S1: if Backup is on leave on Wednesday Jan 6, Primary MUST work
+    # Wednesday Jan 6 (S1 unmet) rather than creating a C1 shortfall!
+    backup_leave = (
+        LeaveRequest(1, 2, date(2027, 1, 6), date(2027, 1, 6), LeaveType.PLANNED, LeaveStatus.APPROVED),
+    )
+    tight_in = _base_input(
+        month_start,
+        month_end,
+        (e1, e2),
+        (p1,),
+        assignments,
+        rules,
+        leave_requests=backup_leave,
+        preferences=prefs,
+    )
+    tight_res = solve_roster(tight_in, SolveOptions(time_limit_seconds=10.0, num_search_workers=1))
+    assert tight_res.solver_status == SolverStatus.OPTIMAL
+    assert tight_res.total_shortfall == 0
+    assert tight_res.roster_plan.days[(1, date(2027, 1, 6))].status == RosterDayStatus.WORKING
+
+
+def test_repair_mode_single_resource_brand_leave_preserves_history_and_locks() -> None:
+    # 2 full Mon-Sun weeks: Jan 4 .. Jan 17, 2027
+    month_start, month_end = date(2027, 1, 4), date(2027, 1, 17)
+    # Emp 1 is sole primary on Brand 1 (7-day), backed up by Emp 2 (floater).
+    # Emp 3 is primary on Brand 2 (Mon-Sat), unrelated to Emp 1.
+    e1 = Employee(1, 1, "SinglePrimary")
+    e2 = Employee(2, 1, "FloaterBackup")
+    e3 = Employee(3, 2, "UnrelatedPrimary")
+    p1 = Process(10, 1, 1, "CS", ALL_WEEKDAYS, False, load_units=50)
+    p2 = Process(11, 2, 1, "CS", MON_TO_SAT, False, load_units=50)
+    assignments = (
+        Assignment(1, 1, 10, AssignmentRole.PRIMARY),
+        Assignment(2, 2, 10, AssignmentRole.BACKUP),
+        Assignment(3, 3, 11, AssignmentRole.PRIMARY),
+    )
+    rules = (CoverageRule(1, 10, min_staff=1), CoverageRule(2, 11, min_staff=1))
+    initial_in = _base_input(month_start, month_end, (e1, e2, e3), (p1, p2), assignments, rules)
+
+    # Generate and lock a future day (Jan 15) for Emp 3 before "publishing".
+    future_lock_day = date(2027, 1, 15)
+    initial_lock = {
+        (3, future_lock_day): RosterDay(
+            3, future_lock_day, RosterDayStatus.WORKING, (Duty(11, locked=True),), locked=True
+        )
+    }
+    pub_res = solve_roster(
+        initial_in, SolveOptions(time_limit_seconds=10.0, num_search_workers=1, locks=initial_lock)
+    )
+    assert pub_res.solver_status == SolverStatus.OPTIMAL
+    assert pub_res.roster_plan is not None
+    published_plan = pub_res.roster_plan
+    published_snapshot = dict(published_plan.days)
+
+    # Mid-month change effective Jan 11: SinglePrimary (Emp 1) gets approved leave on Jan 13..14!
+    effective_from = date(2027, 1, 11)
+    leave_days = (date(2027, 1, 13), date(2027, 1, 14))
+    updated_in = _base_input(
+        month_start,
+        month_end,
+        (e1, e2, e3),
+        (p1, p2),
+        assignments,
+        rules,
+        leave_requests=(
+            LeaveRequest(
+                1, 1, leave_days[0], leave_days[1], LeaveType.UNPLANNED, LeaveStatus.APPROVED
+            ),
+        ),
+    )
+
+    repair_res = repair_roster(
+        published_plan,
+        updated_in,
+        effective_from=effective_from,
+        options=SolveOptions(time_limit_seconds=10.0, num_search_workers=1),
+    )
+
+    # 1. Original published plan is completely untouched.
+    assert published_plan.days == published_snapshot
+    assert repair_res.repaired_draft_plan is not None
+    repaired = repair_res.repaired_draft_plan
+    assert repaired is not published_plan
+    assert repair_res.solve_result.validation_result is not None
+    assert repair_res.solve_result.validation_result.can_publish is True
+    assert repair_res.newly_created_gaps == ()
+
+    # 2. All past dates (< Jan 11) are 100% preserved & listed in unchanged_assignments.
+    unchanged_set = set(repair_res.unchanged_assignments)
+    for eid in (1, 2, 3):
+        for d in month_dates(month_start, date(2027, 1, 10)):
+            assert repaired.days[(eid, d)] == published_plan.days[(eid, d)]
+            assert (eid, d) in unchanged_set
+
+    # 3. Manual lock on Emp 3 Jan 15 preserved, and Emp 3's schedule has 0 unnecessary changes.
+    assert repaired.days[(3, future_lock_day)].locked is True
+    assert repaired.days[(3, future_lock_day)].duties == (Duty(11, locked=True),)
+    assert not any(c.employee_id == 3 for c in repair_res.changed_assignments)
+
+    # 4. Emp 1 is on LEAVE on Jan 13..14, and FloaterBackup (Emp 2) covers Brand 1.
+    for ld in leave_days:
+        assert repaired.days[(1, ld)].status == RosterDayStatus.LEAVE
+        assert repaired.days[(2, ld)].status == RosterDayStatus.WORKING
+        assert any(d.process_id == 10 for d in repaired.days[(2, ld)].duties)
+
+
+def test_repair_mode_cross_brand_allocations_and_newly_created_gap() -> None:
+    # Emp 1 handles Brand 1 (CS, backed up by Emp 2) AND Brand 2 (ACC, NO backup).
+    month_start, month_end = date(2027, 1, 4), date(2027, 1, 10)
+    e1 = Employee(1, 1, "MultiBrandEmp")
+    e2 = Employee(2, 1, "Brand1Backup")
+    p_b1 = Process(10, 1, 1, "CS", ALL_WEEKDAYS, False, load_units=50)
+    p_b2 = Process(11, 2, 1, "ACC", MON_TO_SAT, False, load_units=40)
+    assignments = (
+        Assignment(1, 1, 10, AssignmentRole.PRIMARY),
+        Assignment(2, 2, 10, AssignmentRole.BACKUP),
+        Assignment(3, 1, 11, AssignmentRole.PRIMARY),
+    )
+    rules = (CoverageRule(1, 10, min_staff=1), CoverageRule(2, 11, min_staff=1))
+    initial_in = _base_input(month_start, month_end, (e1, e2), (p_b1, p_b2), assignments, rules)
+
+    pub_res = solve_roster(initial_in, SolveOptions(time_limit_seconds=10.0, num_search_workers=1))
+    assert pub_res.roster_plan is not None
+    assert pub_res.total_shortfall == 0
+
+    # Emp 1 takes approved leave on Wednesday Jan 6 (affecting BOTH Brand 1 and Brand 2).
+    updated_in = _base_input(
+        month_start,
+        month_end,
+        (e1, e2),
+        (p_b1, p_b2),
+        assignments,
+        rules,
+        leave_requests=(
+            LeaveRequest(1, 1, date(2027, 1, 6), date(2027, 1, 6), LeaveType.UNPLANNED, LeaveStatus.APPROVED),
+        ),
+    )
+    repair_res = repair_roster(
+        pub_res.roster_plan,
+        updated_in,
+        effective_from=date(2027, 1, 6),
+        options=SolveOptions(time_limit_seconds=10.0, num_search_workers=1),
+    )
+
+    assert repair_res.solve_result.solver_status == SolverStatus.PARTIAL_WITH_GAPS
+    assert repair_res.solve_result.validation_result is not None
+    assert repair_res.solve_result.validation_result.can_publish is False
+    assert repair_res.repaired_draft_plan is not None
+    # Brand 1 covered by Emp 2; Brand 2 has a newly created gap on Jan 6!
+    assert any(d.process_id == 10 for d in repair_res.repaired_draft_plan.days[(2, date(2027, 1, 6))].duties)
+    assert len(repair_res.newly_created_gaps) == 1
+    assert repair_res.newly_created_gaps[0].process_id == 11
+    assert repair_res.newly_created_gaps[0].on_date == date(2027, 1, 6)
+    # Historical Jan 4..5 remained untouched
+    for eid in (1, 2):
+        for past_d in (date(2027, 1, 4), date(2027, 1, 5)):
+            assert (eid, past_d) in set(repair_res.unchanged_assignments)
 
 
 # ---------------------------------------------------------------------------
