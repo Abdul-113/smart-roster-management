@@ -11,41 +11,34 @@ import { RepairPreviewScreen } from "./components/RepairPreviewScreen";
 import { RosterGridScreen } from "./components/RosterGridScreen";
 import type {
   PrototypeDataset,
-  RepairExamplePayload,
   RosterVersionSummary,
 } from "./types/roster";
-
-interface RepairBaselineBundle {
-  repair_example: RepairExamplePayload;
-  master_data: PrototypeDataset["master_data"];
-  month_start: string;
-  month_end: string;
-}
 
 export function App() {
   const [dataset, setDataset] = useState<PrototypeDataset | null>(null);
   const [rosterVersions, setRosterVersions] = useState<RosterVersionSummary[]>([]);
   const [selectedRosterId, setSelectedRosterId] = useState<number | null>(null);
-  const [repairBaseline, setRepairBaseline] = useState<RepairBaselineBundle | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [activeScreen, setActiveScreen] = useState<ScreenId>("grid");
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const [focusDate, setFocusDate] = useState<string | null>(null);
 
-  const loadWorkspace = async (preferredRosterId?: number | null) => {
-    setLoading(true);
+  const loadWorkspace = async (
+    preferredRosterId?: number | null,
+    options?: { silent?: boolean },
+  ) => {
+    const silent = options?.silent ?? false;
+    if (!silent) {
+      setLoading(true);
+    }
     setError(null);
     try {
-      const [rosters, meta, baseline] = await Promise.all([
+      const [rosters, meta] = await Promise.all([
         rosterClient.listRosters(),
         rosterClient.fetchMeta(),
-        rosterClient.loadRepairBaseline(),
       ]);
       setRosterVersions(rosters);
-      if (baseline) {
-        setRepairBaseline(baseline);
-      }
 
       const targetVersion =
         (preferredRosterId != null
@@ -64,18 +57,13 @@ export function App() {
       ]);
 
       setSelectedRosterId(targetVersion.id);
-      setDataset(
-        buildDatasetFromLiveRoster(
-          detail,
-          violations,
-          meta,
-          baseline?.repair_example ?? null,
-        ),
-      );
+      setDataset(buildDatasetFromLiveRoster(detail, violations, meta, null));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to load roster data");
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
     }
   };
 
@@ -129,8 +117,8 @@ export function App() {
     void loadWorkspace(nextRosterId);
   };
 
-  const handleGenerationComplete = async (newRosterId: number) => {
-    await loadWorkspace(newRosterId);
+  const handleJobResultComplete = async (newRosterId: number) => {
+    await loadWorkspace(newRosterId, { silent: true });
   };
 
   return (
@@ -160,11 +148,16 @@ export function App() {
           dataset={dataset}
           onOpenGrid={() => setActiveScreen("grid")}
           onOpenConflicts={() => setActiveScreen("conflicts")}
-          onGenerationComplete={handleGenerationComplete}
+          onGenerationComplete={handleJobResultComplete}
         />
       )}
       {activeScreen === "repair" && (
-        <RepairPreviewScreen dataset={dataset} repairBaseline={repairBaseline} />
+        <RepairPreviewScreen
+          dataset={dataset}
+          rosterVersions={rosterVersions}
+          selectedRosterId={selectedRosterId}
+          onRepairComplete={handleJobResultComplete}
+        />
       )}
     </AppShell>
   );

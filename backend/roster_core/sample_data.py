@@ -383,7 +383,14 @@ def build_sample_dataset(
     add_multi_process(25, "CS", ALL_WEEKDAYS, False, 30, 1, (31, 32), ())
     add_multi_process(25, "ACC", MON_TO_FRI, True, 20, 1, (33,), (32,))
 
-    holidays = (Holiday(id=1, on_date=holiday_date, name="Republic Day"),)
+    if (year, month) == (2027, 1):
+        holidays = (
+            Holiday(id=1, on_date=date(2027, 1, 1), name="New Year's Day"),
+            Holiday(id=2, on_date=date(2027, 1, 15), name="Pongal / Makar Sankranti"),
+            Holiday(id=3, on_date=holiday_date, name="Republic Day"),
+        )
+    else:
+        holidays = (Holiday(id=1, on_date=holiday_date, name="Republic Day"),)
 
     # Normal leaves + comp-off credits (all cleanly coverable)
     compoff_earned = month_start - timedelta(days=20)

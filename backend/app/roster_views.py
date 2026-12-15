@@ -559,3 +559,214 @@ def build_roster_detail_payload(roster_row: RosterModel) -> dict[str, Any]:
             "violations": val_bundle["violations"],
         },
     }
+
+
+def _serialize_cell_state(
+    rd: RosterDay | None,
+    proc_by_id: dict[int, Any],
+    brand_by_id: dict[int, Any],
+) -> dict[str, Any] | None:
+    if rd is None:
+        return None
+    duties_list = []
+    load_units = 0
+    for duty in sorted(rd.duties, key=lambda d: d.process_id):
+        proc = proc_by_id.get(duty.process_id)
+        brand = brand_by_id.get(proc.brand_id) if proc is not None else None
+        p_load = proc.load_units if proc is not None else 0
+        if rd.status == RosterDayStatus.WORKING:
+            load_units += p_load
+        duties_list.append(
+            {
+                "process_id": duty.process_id,
+                "brand_id": brand.id if brand is not None else None,
+                "brand_name": brand.name if brand is not None else f"Brand {proc.brand_id}" if proc else "—",
+                "process_type": proc.type if proc is not None else f"Process {duty.process_id}",
+                "load_units": p_load,
+                "is_cover": duty.is_cover,
+                "locked": duty.locked,
+            }
+        )
+    return {
+        "status": rd.status.value,
+        "is_weekly_off": rd.is_weekly_off,
+        "locked": rd.locked,
+        "load_units": load_units,
+        "process_ids": [d.process_id for d in sorted(rd.duties, key=lambda d: d.process_id)],
+        "duties": duties_list,
+    }
+
+
+def build_repair_diff_payload(
+    child_row: RosterModel,
+    parent_row: RosterModel,
+) -> dict[str, Any]:
+    """Compare two persisted rosters (repaired child vs source parent) strictly from DB & snapshots."""
+    parent_input, parent_plan, _, parent_bundle = recompute_roster_validation(parent_row)
+    child_input, child_plan, _, child_bundle = recompute_roster_validation(child_row)
+
+    pod_by_id = {p.id: p.name for p in child_input.pods}
+    emp_by_id = {e.id: e for e in child_input.employees}
+    for e in parent_input.employees:
+        emp_by_id.setdefault(e.id, e)
+
+    proc_by_id = {p.id: p for p in child_input.processes}
+    for p in parent_input.processes:
+        proc_by_id.setdefault(p.id, p)
+
+    brand_by_id = {b.id: b for b in child_input.brands}
+    for b in parent_input.brands:
+        brand_by_id.setdefault(b.id, b)
+
+    child_meta = (
+        child_row.input_snapshot.get("metadata", {})
+        if isinstance(child_row.input_snapshot, dict)
+        else {}
+    )
+    eff_iso = child_meta.get("effective_from") or child_meta.get("leave_starts_on")
+    effective_from = date.fromisoformat(eff_iso) if eff_iso else None
+
+    all_days = sorted(
+        set(month_dates(child_input.month_start, child_input.month_end))
+        | set(month_dates(parent_input.month_start, parent_input.month_end))
+    )
+    all_emp_ids = sorted(emp_by_id.keys())
+
+    changed_cells: list[dict[str, Any]] = []
+    unchanged_count = 0
+    frozen_past_count = 0
+
+    for day in all_days:
+        for emp_id in all_emp_ids:
+            emp = emp_by_id[emp_id]
+            prev_rd = parent_plan.days.get((emp_id, day))
+            curr_rd = child_plan.days.get((emp_id, day))
+            if prev_rd is None and curr_rd is None:
+                continue
+
+            prev_sig = (
+                (
+                    prev_rd.status,
+                    prev_rd.is_weekly_off,
+                    tuple(sorted((d.process_id, d.is_cover) for d in prev_rd.duties)),
+                )
+                if prev_rd is not None
+                else None
+            )
+            curr_sig = (
+                (
+                    curr_rd.status,
+                    curr_rd.is_weekly_off,
+                    tuple(sorted((d.process_id, d.is_cover) for d in curr_rd.duties)),
+                )
+                if curr_rd is not None
+                else None
+            )
+            if prev_sig != curr_sig:
+                changed_cells.append(
+                    {
+                        "employee_id": emp_id,
+                        "employee_name": emp.name,
+                        "pod_name": pod_by_id.get(emp.pod_id, f"Pod {emp.pod_id}"),
+                        "on_date": day.isoformat(),
+                        "before": _serialize_cell_state(prev_rd, proc_by_id, brand_by_id),
+                        "after": _serialize_cell_state(curr_rd, proc_by_id, brand_by_id),
+                    }
+                )
+            else:
+                unchanged_count += 1
+                if effective_from is not None and day < effective_from:
+                    frozen_past_count += 1
+
+    parent_gaps = {
+        (int(g["process_id"]), str(g["on_date"])): g
+        for g in parent_bundle["coverage_gaps"]
+    }
+    child_gaps = {
+        (int(g["process_id"]), str(g["on_date"])): g
+        for g in child_bundle["coverage_gaps"]
+    }
+
+    gaps_created: list[dict[str, Any]] = []
+    gaps_resolved: list[dict[str, Any]] = []
+    gaps_unchanged: list[dict[str, Any]] = []
+
+    all_gap_keys = sorted(
+        set(parent_gaps.keys()) | set(child_gaps.keys()),
+        key=lambda k: (k[1], k[0]),
+    )
+    for key in all_gap_keys:
+        pg = parent_gaps.get(key)
+        cg = child_gaps.get(key)
+        if pg is None and cg is not None:
+            gaps_created.append({**cg, "previous_shortfall": 0})
+        elif cg is None and pg is not None:
+            gaps_resolved.append({**pg, "new_shortfall": 0})
+        elif pg is not None and cg is not None:
+            if int(cg["shortfall"]) > int(pg["shortfall"]):
+                gaps_created.append({**cg, "previous_shortfall": int(pg["shortfall"])})
+            elif int(cg["shortfall"]) < int(pg["shortfall"]):
+                gaps_resolved.append(
+                    {**pg, "previous_shortfall": int(pg["shortfall"]), "new_shortfall": int(cg["shortfall"])}
+                )
+            else:
+                gaps_unchanged.append({**cg, "previous_shortfall": int(pg["shortfall"])})
+
+    leave_info: dict[str, Any] | None = None
+    leave_id = child_meta.get("leave_request_id")
+    if leave_id is not None:
+        matched_leave = next(
+            (lr for lr in child_input.leave_requests if lr.id == int(leave_id)),
+            None,
+        )
+        if matched_leave is not None:
+            emp = emp_by_id.get(matched_leave.employee_id)
+            leave_info = {
+                "id": matched_leave.id,
+                "employee_id": matched_leave.employee_id,
+                "employee_name": emp.name if emp else f"Employee {matched_leave.employee_id}",
+                "starts_on": matched_leave.starts_on.isoformat(),
+                "ends_on": matched_leave.ends_on.isoformat(),
+                "type": matched_leave.type.value,
+                "status": matched_leave.status.value,
+            }
+        else:
+            leave_info = {
+                "id": leave_id,
+                "employee_id": child_meta.get("leave_employee_id"),
+                "employee_name": child_meta.get("leave_employee_name"),
+                "starts_on": child_meta.get("leave_starts_on"),
+                "ends_on": child_meta.get("leave_ends_on"),
+                "type": child_meta.get("leave_type"),
+                "status": "approved",
+            }
+
+    return {
+        "source_roster": {
+            "id": parent_row.id,
+            "month": parent_row.month.strftime("%Y-%m"),
+            "version": parent_row.version,
+            "status": parent_row.status,
+            "solver_status": parent_row.solver_status,
+            "total_shortfall": parent_bundle["total_shortfall"],
+            "coverage_gap_count": len(parent_bundle["coverage_gaps"]),
+        },
+        "repaired_roster": {
+            "id": child_row.id,
+            "month": child_row.month.strftime("%Y-%m"),
+            "version": child_row.version,
+            "parent_id": child_row.parent_id,
+            "status": child_row.status,
+            "solver_status": child_row.solver_status,
+            "total_shortfall": child_bundle["total_shortfall"],
+            "coverage_gap_count": len(child_bundle["coverage_gaps"]),
+        },
+        "leave_request": leave_info,
+        "effective_from": effective_from.isoformat() if effective_from else child_input.month_start.isoformat(),
+        "unchanged_count": unchanged_count,
+        "frozen_past_count": frozen_past_count,
+        "changed_cells": changed_cells,
+        "gaps_created": gaps_created,
+        "gaps_resolved": gaps_resolved,
+        "gaps_unchanged": gaps_unchanged,
+    }

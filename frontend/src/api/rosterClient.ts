@@ -1,8 +1,11 @@
 import type {
+  CreateLeavePayload,
   DailyCoverageSummary,
   GenerationJobResponse,
+  LeaveRequestResponse,
   MetaResponse,
   PrototypeDataset,
+  RepairDiffResponse,
   RepairExamplePayload,
   RosterDayEntry,
   RosterDetailResponse,
@@ -58,6 +61,12 @@ export interface RosterDataClient {
   fetchRosterDetail(rosterId: number): Promise<RosterDetailResponse>;
   fetchRosterViolations(rosterId: number): Promise<ViolationsResponse>;
   startRosterGeneration(month: string): Promise<GenerationJobResponse>;
+  createLeaveRequest(payload: CreateLeavePayload): Promise<LeaveRequestResponse>;
+  startRosterRepair(
+    rosterId: number,
+    leaveRequestId: number,
+  ): Promise<GenerationJobResponse>;
+  fetchRepairDiff(rosterId: number): Promise<RepairDiffResponse>;
   fetchGenerationJob(jobId: number): Promise<GenerationJobResponse>;
   loadRepairBaseline(): Promise<{
     repair_example: RepairExamplePayload;
@@ -95,6 +104,31 @@ export const rosterClient: RosterDataClient = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ month }),
     });
+  },
+
+  async createLeaveRequest(
+    payload: CreateLeavePayload,
+  ): Promise<LeaveRequestResponse> {
+    return readApiJson<LeaveRequestResponse>("/api/leave-requests", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async startRosterRepair(
+    rosterId: number,
+    leaveRequestId: number,
+  ): Promise<GenerationJobResponse> {
+    return readApiJson<GenerationJobResponse>(`/api/rosters/${rosterId}/repair`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ leave_request_id: leaveRequestId }),
+    });
+  },
+
+  async fetchRepairDiff(rosterId: number): Promise<RepairDiffResponse> {
+    return readApiJson<RepairDiffResponse>(`/api/rosters/${rosterId}/repair-diff`);
   },
 
   async fetchGenerationJob(jobId: number): Promise<GenerationJobResponse> {

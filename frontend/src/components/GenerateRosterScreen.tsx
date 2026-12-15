@@ -163,6 +163,20 @@ export function GenerateRosterScreen({
   const activeOrder = job ? stageOrder(job.stage) : 4;
   const activeSolverStatus = job?.solver_status ?? dataset.primary_roster.solver_status;
 
+  const formatJobStatusLabel = (rawStatus: GenerationJobResponse["status"] | null): string => {
+    if (rawStatus === null) return "Completed";
+    switch (rawStatus) {
+      case "PENDING":
+        return "Pending";
+      case "RUNNING":
+        return "Running";
+      case "COMPLETED":
+        return "Completed";
+      case "FAILED":
+        return "Failed";
+    }
+  };
+
   const outcomeBadge = (() => {
     if (job && (job.status === "PENDING" || job.status === "RUNNING")) {
       return {
@@ -372,7 +386,7 @@ export function GenerateRosterScreen({
               <div>
                 <div className="text-[#5C5C57]">Job status</div>
                 <div className="font-medium text-[#1C1C1A]">
-                  {job ? job.status : "LOADED"}
+                  {formatJobStatusLabel(job?.status ?? null)}
                 </div>
               </div>
               <div>

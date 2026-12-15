@@ -1,20 +1,40 @@
-"""Persistent background roster generation jobs with DB atomic lock and restart recovery."""
+"""Persistent background generation and repair jobs with DB atomic lock and restart recovery."""
 
 from __future__ import annotations
 
 import logging
 import threading
+from dataclasses import replace
 from datetime import date, datetime, timezone
 from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import Session, selectinload, sessionmaker
 
-from app.models import GenerationJobModel, RosterModel
+from app.models import (
+    CompOffCreditModel,
+    GenerationJobModel,
+    LeaveRequestModel,
+    RosterDayModel,
+    RosterModel,
+)
 from app.repository import load_roster_input_from_db, save_roster_version
-from app.snapshots import roster_input_to_snapshot
-from roster_core.solver import SolveOptions, solve_roster
+from app.roster_views import roster_plan_from_model
+from app.snapshots import (
+    has_valid_input_snapshot,
+    roster_input_from_snapshot,
+    roster_input_to_snapshot,
+)
+from roster_core.models import (
+    CompOffCredit,
+    CompOffStatus,
+    LeaveRequest,
+    LeaveStatus,
+    LeaveType,
+    RosterInput,
+)
+from roster_core.solver import SolveOptions, repair_roster, solve_roster
 from roster_core.validator import validate_roster
 
 logger = logging.getLogger(__name__)
@@ -28,7 +48,7 @@ ABANDONED_JOB_REASON = (
 
 
 class ActiveGenerationJobConflictError(RuntimeError):
-    """Raised when attempting to enqueue a generation job while one is already active."""
+    """Raised when attempting to enqueue a generation or repair job while one is active."""
 
 
 def parse_month_str(month_str: str) -> tuple[int, int, date]:
@@ -65,11 +85,20 @@ def mark_abandoned_generation_jobs(db: Session) -> int:
     return len(abandoned)
 
 
-def create_generation_job(db: Session, year: int, month: int) -> GenerationJobModel:
-    """Persist a new generation job protected by DB-level single-active unique index."""
+def _insert_locked_job(
+    db: Session,
+    *,
+    month_start: date,
+    job_type: str = "generate",
+    source_roster_id: int | None = None,
+    leave_request_id: int | None = None,
+) -> GenerationJobModel:
     now = datetime.now(timezone.utc)
     job = GenerationJobModel(
-        month=date(year, month, 1),
+        month=month_start,
+        job_type=job_type,
+        source_roster_id=source_roster_id,
+        leave_request_id=leave_request_id,
         status="PENDING",
         stage="generate",
         workers=DEFAULT_JOB_WORKERS,
@@ -82,14 +111,35 @@ def create_generation_job(db: Session, year: int, month: int) -> GenerationJobMo
     except IntegrityError as exc:
         db.rollback()
         raise ActiveGenerationJobConflictError(
-            "Another roster generation job is already active."
+            "Another roster generation or repair job is already active."
         ) from exc
     db.refresh(job)
     return job
 
 
+def create_generation_job(db: Session, year: int, month: int) -> GenerationJobModel:
+    """Persist a new generation job protected by DB-level single-active unique index."""
+    return _insert_locked_job(db, month_start=date(year, month, 1), job_type="generate")
+
+
+def create_repair_job(
+    db: Session,
+    *,
+    source_roster: RosterModel,
+    leave_request_id: int,
+) -> GenerationJobModel:
+    """Persist a new repair job protected by DB-level single-active unique index."""
+    return _insert_locked_job(
+        db,
+        month_start=source_roster.month,
+        job_type="repair",
+        source_roster_id=source_roster.id,
+        leave_request_id=leave_request_id,
+    )
+
+
 def serialize_job(job: GenerationJobModel) -> dict[str, Any]:
-    """Serialize GenerationJobModel for GET /api/jobs/{id} and POST /api/rosters/generate."""
+    """Serialize GenerationJobModel for GET /api/jobs/{id} and job creation responses."""
     if job.elapsed_seconds is not None:
         elapsed = round(float(job.elapsed_seconds), 3)
     elif job.started_at is not None:
@@ -101,7 +151,10 @@ def serialize_job(job: GenerationJobModel) -> dict[str, Any]:
     return {
         "id": job.id,
         "job_id": job.id,
+        "job_type": job.job_type,
         "month": job.month.strftime("%Y-%m"),
+        "source_roster_id": job.source_roster_id,
+        "leave_request_id": job.leave_request_id,
         "status": job.status,
         "stage": job.stage,
         "workers": job.workers,
@@ -114,6 +167,46 @@ def serialize_job(job: GenerationJobModel) -> dict[str, Any]:
         "solver_status": job.solver_status,
         "error_message": job.error_message,
     }
+
+
+def _with_added_leave(
+    source_input: RosterInput,
+    leave_row: LeaveRequestModel,
+    linked_credits: list[CompOffCreditModel],
+) -> RosterInput:
+    """Return a copy of source_input including leave_row and any consumed comp-off credits."""
+    new_leave = LeaveRequest(
+        id=leave_row.id,
+        employee_id=leave_row.employee_id,
+        starts_on=leave_row.starts_on,
+        ends_on=leave_row.ends_on,
+        type=LeaveType(leave_row.type),
+        status=LeaveStatus(leave_row.status),
+        compoff_credit_ids=tuple(c.id for c in linked_credits),
+    )
+    leaves = [lr for lr in source_input.leave_requests if lr.id != new_leave.id]
+    leaves.append(new_leave)
+
+    credits_by_id = {c.id: c for c in source_input.compoff_credits}
+    for credit_row in linked_credits:
+        credits_by_id[credit_row.id] = CompOffCredit(
+            id=credit_row.id,
+            employee_id=credit_row.employee_id,
+            earned_on=credit_row.earned_on,
+            expires_on=credit_row.expires_on,
+            status=CompOffStatus(credit_row.status),
+            approved_by=credit_row.approved_by,
+            used_leave_id=credit_row.used_leave_id,
+        )
+
+    ordered_credits = tuple(
+        credits_by_id[cid] for cid in sorted(credits_by_id)
+    )
+    return replace(
+        source_input,
+        leave_requests=tuple(leaves),
+        compoff_credits=ordered_credits,
+    )
 
 
 def execute_generation_job(
@@ -223,6 +316,147 @@ def execute_generation_job(
                 db.commit()
 
 
+def execute_repair_job(
+    job_id: int,
+    session_factory: sessionmaker[Session],
+    *,
+    source_roster_id: int,
+    leave_request_id: int,
+    time_limit_seconds: float = DEFAULT_JOB_TIME_LIMIT_SECONDS,
+    workers: int = DEFAULT_JOB_WORKERS,
+) -> None:
+    """Execute real M3 repair_roster from source snapshot + leave request, saving a new draft child."""
+    with session_factory() as db:
+        job = db.get(GenerationJobModel, job_id)
+        if job is None:
+            return
+        started_at = datetime.now(timezone.utc)
+        job.status = "RUNNING"
+        job.stage = "generate"
+        job.started_at = started_at
+        db.commit()
+
+        try:
+            source_roster = db.scalar(
+                select(RosterModel)
+                .options(selectinload(RosterModel.roster_days).selectinload(RosterDayModel.duties))
+                .where(RosterModel.id == source_roster_id)
+            )
+            if source_roster is None:
+                raise RuntimeError(f"Source roster {source_roster_id} not found.")
+            if not has_valid_input_snapshot(source_roster.input_snapshot):
+                raise RuntimeError(
+                    f"Source roster {source_roster_id} lacks a valid input_snapshot."
+                )
+
+            leave_row = db.get(LeaveRequestModel, leave_request_id)
+            if leave_row is None:
+                raise RuntimeError(f"Leave request {leave_request_id} not found.")
+
+            linked_credits = db.scalars(
+                select(CompOffCreditModel).where(
+                    CompOffCreditModel.used_leave_id == leave_row.id
+                )
+            ).all()
+
+            source_input = roster_input_from_snapshot(source_roster.input_snapshot)
+            source_plan = roster_plan_from_model(source_roster, source_input)
+            updated_input = _with_added_leave(source_input, leave_row, list(linked_credits))
+            emp_name = next(
+                (e.name for e in updated_input.employees if e.id == leave_row.employee_id),
+                f"Employee {leave_row.employee_id}",
+            )
+
+            job.stage = "optimise"
+            db.commit()
+
+            repair_res = repair_roster(
+                source_plan,
+                updated_input,
+                effective_from=leave_row.starts_on,
+                options=SolveOptions(
+                    time_limit_seconds=time_limit_seconds,
+                    num_search_workers=workers,
+                    random_seed=42,
+                ),
+            )
+
+            job.stage = "validate"
+            db.commit()
+
+            solve_res = repair_res.solve_result
+            if repair_res.repaired_draft_plan is not None:
+                validation = validate_roster(updated_input, repair_res.repaired_draft_plan)
+                max_version = db.scalar(
+                    select(func.max(RosterModel.version)).where(
+                        RosterModel.month == source_roster.month
+                    )
+                )
+                next_version = int(max_version or 0) + 1
+
+                new_snapshot = roster_input_to_snapshot(updated_input)
+                new_snapshot["metadata"] = {
+                    "source": "repair_job",
+                    "job_id": job.id,
+                    "source_roster_id": source_roster.id,
+                    "source_version": source_roster.version,
+                    "source_status": source_roster.status,
+                    "leave_request_id": leave_row.id,
+                    "leave_employee_id": leave_row.employee_id,
+                    "leave_employee_name": emp_name,
+                    "leave_starts_on": leave_row.starts_on.isoformat(),
+                    "leave_ends_on": leave_row.ends_on.isoformat(),
+                    "leave_type": leave_row.type,
+                    "effective_from": leave_row.starts_on.isoformat(),
+                    "workers": workers,
+                    "time_limit_seconds": time_limit_seconds,
+                    "elapsed_seconds": round(solve_res.elapsed_seconds, 4),
+                    "total_shortfall": solve_res.total_shortfall,
+                }
+
+                child_row = save_roster_version(
+                    db,
+                    repair_res.repaired_draft_plan,
+                    validation,
+                    version=next_version,
+                    status="draft",
+                    solver_status=solve_res.solver_status.value,
+                    parent_id=source_roster.id,
+                    input_snapshot=new_snapshot,
+                )
+                job.result_roster_id = child_row.id
+                job.solver_status = solve_res.solver_status.value
+                job.error_message = None
+            else:
+                job.result_roster_id = None
+                job.solver_status = solve_res.solver_status.value
+                job.error_message = (
+                    f"No usable repaired roster produced (solver outcome: {solve_res.solver_status.value})."
+                )
+
+            finished_at = datetime.now(timezone.utc)
+            job.status = "COMPLETED"
+            job.stage = "completed"
+            job.finished_at = finished_at
+            job.elapsed_seconds = round(max(0.0, (finished_at - started_at).total_seconds()), 3)
+            db.commit()
+        except Exception as exc:
+            logger.exception("Repair job %s failed", job_id)
+            db.rollback()
+            failed_job = db.get(GenerationJobModel, job_id)
+            if failed_job is not None:
+                finished_at = datetime.now(timezone.utc)
+                ref_start = failed_job.started_at or started_at
+                failed_job.status = "FAILED"
+                failed_job.stage = "failed"
+                failed_job.finished_at = finished_at
+                failed_job.elapsed_seconds = round(
+                    max(0.0, (finished_at - ref_start).total_seconds()), 3
+                )
+                failed_job.error_message = str(exc) or exc.__class__.__name__
+                db.commit()
+
+
 def start_generation_job_thread(
     job_id: int,
     session_factory: sessionmaker[Session],
@@ -232,7 +466,7 @@ def start_generation_job_thread(
     time_limit_seconds: float = DEFAULT_JOB_TIME_LIMIT_SECONDS,
     workers: int = DEFAULT_JOB_WORKERS,
 ) -> threading.Thread:
-    """Spawn a daemon background worker thread executing the generation job."""
+    """Spawn a daemon background worker thread executing a full generation job."""
     thread = threading.Thread(
         target=execute_generation_job,
         kwargs={
@@ -244,6 +478,33 @@ def start_generation_job_thread(
             "workers": workers,
         },
         name=f"roster-gen-job-{job_id}",
+        daemon=True,
+    )
+    thread.start()
+    return thread
+
+
+def start_repair_job_thread(
+    job_id: int,
+    session_factory: sessionmaker[Session],
+    *,
+    source_roster_id: int,
+    leave_request_id: int,
+    time_limit_seconds: float = DEFAULT_JOB_TIME_LIMIT_SECONDS,
+    workers: int = DEFAULT_JOB_WORKERS,
+) -> threading.Thread:
+    """Spawn a daemon background worker thread executing a repair job."""
+    thread = threading.Thread(
+        target=execute_repair_job,
+        kwargs={
+            "job_id": job_id,
+            "session_factory": session_factory,
+            "source_roster_id": source_roster_id,
+            "leave_request_id": leave_request_id,
+            "time_limit_seconds": time_limit_seconds,
+            "workers": workers,
+        },
+        name=f"roster-repair-job-{job_id}",
         daemon=True,
     )
     thread.start()

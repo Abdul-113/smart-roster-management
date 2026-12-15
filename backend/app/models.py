@@ -230,6 +230,7 @@ class LeaveRequestModel(Base):
     ends_on: Mapped[date] = mapped_column(Date, nullable=False)
     type: Mapped[str] = mapped_column(String(20), nullable=False)
     status: Mapped[str] = mapped_column(String(20), nullable=False)
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     employee: Mapped[EmployeeModel] = relationship(back_populates="leave_requests")
     consumed_credits: Mapped[list[CompOffCreditModel]] = relationship(
@@ -408,6 +409,10 @@ class GenerationJobModel(Base):
             "stage IN ('generate', 'optimise', 'validate', 'completed', 'failed')",
             name="ck_generation_jobs_stage",
         ),
+        CheckConstraint(
+            "job_type IN ('generate', 'repair')",
+            name="ck_generation_jobs_type",
+        ),
         Index(
             "uq_generation_jobs_single_active",
             text("(1)"),
@@ -418,6 +423,13 @@ class GenerationJobModel(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     month: Mapped[date] = mapped_column(Date, nullable=False)
+    job_type: Mapped[str] = mapped_column(String(20), nullable=False, default="generate")
+    source_roster_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("rosters.id", ondelete="SET NULL"), nullable=True
+    )
+    leave_request_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("leave_requests.id", ondelete="SET NULL"), nullable=True
+    )
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="PENDING")
     stage: Mapped[str] = mapped_column(String(20), nullable=False, default="generate")
     workers: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
@@ -432,4 +444,6 @@ class GenerationJobModel(Base):
     solver_status: Mapped[str | None] = mapped_column(String(30), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
 
-    result_roster: Mapped[RosterModel | None] = relationship()
+    result_roster: Mapped[RosterModel | None] = relationship(foreign_keys=[result_roster_id])
+    source_roster: Mapped[RosterModel | None] = relationship(foreign_keys=[source_roster_id])
+    leave_request: Mapped[LeaveRequestModel | None] = relationship(foreign_keys=[leave_request_id])

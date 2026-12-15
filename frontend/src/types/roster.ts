@@ -252,6 +252,7 @@ export interface RosterVersionSummary {
   has_input_snapshot: boolean;
   day_count: number;
   coverage_gap_count: number;
+  source?: string | null;
 }
 
 export interface ShiftMetaItem {
@@ -263,6 +264,7 @@ export interface ShiftMetaItem {
 
 export interface MetaResponse {
   pods: PodItem[];
+  employees?: EmployeeItem[];
   brands: BrandItem[];
   shifts: ShiftMetaItem[];
   processes: ProcessItem[];
@@ -314,7 +316,10 @@ export type GenerationJobStage =
 export interface GenerationJobResponse {
   id: number;
   job_id: number;
+  job_type?: "generate" | "repair";
   month: string;
+  source_roster_id?: number | null;
+  leave_request_id?: number | null;
   status: GenerationJobStatus;
   stage: GenerationJobStage;
   workers: number;
@@ -326,4 +331,94 @@ export interface GenerationJobResponse {
   result_roster_id: number | null;
   solver_status: SolverStatus | null;
   error_message: string | null;
+}
+
+export interface CreateLeavePayload {
+  employee_id: number;
+  starts_on: string;
+  ends_on: string;
+  type: "planned" | "unplanned" | "comp_off";
+}
+
+export interface LeaveRequestResponse {
+  id: number;
+  employee_id: number;
+  employee_name: string;
+  starts_on: string;
+  ends_on: string;
+  type: "planned" | "unplanned" | "comp_off";
+  status: string;
+  approved_at: string | null;
+  consumed_credit_ids: number[];
+}
+
+export interface RepairDiffDutyItem {
+  process_id: number;
+  brand_id: number | null;
+  brand_name: string;
+  process_type: string;
+  load_units: number;
+  is_cover: boolean;
+  locked: boolean;
+}
+
+export interface RepairDiffCellState {
+  status: RosterDayStatus;
+  is_weekly_off: boolean;
+  locked: boolean;
+  load_units: number;
+  process_ids: number[];
+  duties: RepairDiffDutyItem[];
+}
+
+export interface RepairDiffChangedCell {
+  employee_id: number;
+  employee_name: string;
+  pod_name: string;
+  on_date: string;
+  before: RepairDiffCellState | null;
+  after: RepairDiffCellState | null;
+}
+
+export interface RepairDiffGapItem extends CoverageGapItem {
+  previous_shortfall?: number;
+  new_shortfall?: number;
+}
+
+export interface RepairDiffResponse {
+  source_roster: {
+    id: number;
+    month: string;
+    version: number;
+    status: string;
+    solver_status: SolverStatus;
+    total_shortfall: number;
+    coverage_gap_count: number;
+  };
+  repaired_roster: {
+    id: number;
+    month: string;
+    version: number;
+    parent_id: number;
+    status: string;
+    solver_status: SolverStatus;
+    total_shortfall: number;
+    coverage_gap_count: number;
+  };
+  leave_request: {
+    id: number;
+    employee_id: number | null;
+    employee_name: string | null;
+    starts_on: string | null;
+    ends_on: string | null;
+    type: string | null;
+    status: string | null;
+  } | null;
+  effective_from: string;
+  unchanged_count: number;
+  frozen_past_count: number;
+  changed_cells: RepairDiffChangedCell[];
+  gaps_created: RepairDiffGapItem[];
+  gaps_resolved: RepairDiffGapItem[];
+  gaps_unchanged: RepairDiffGapItem[];
 }
