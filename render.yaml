@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: smart-roster
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: DIRECT_URL
+        sync: false
+      - key: BENCHMARK_TOKEN
+        sync: false
