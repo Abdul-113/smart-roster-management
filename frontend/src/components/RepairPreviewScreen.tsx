@@ -15,6 +15,12 @@ import {
 
 interface RepairPreviewScreenProps {
   dataset: PrototypeDataset;
+  repairBaseline?: {
+    repair_example: PrototypeDataset["repair_example"];
+    master_data: PrototypeDataset["master_data"];
+    month_start: string;
+    month_end: string;
+  } | null;
 }
 
 const OFF_LABELS: Record<RosterDayEntry["status"], string> = {
@@ -59,14 +65,20 @@ function summarizeEntryCompact(entry: RosterDayEntry | undefined): string {
     .join(", ");
 }
 
-export function RepairPreviewScreen({ dataset }: RepairPreviewScreenProps) {
-  const { master_data, repair_example } = dataset;
+export function RepairPreviewScreen({ dataset, repairBaseline }: RepairPreviewScreenProps) {
+  const activeRepairSource = repairBaseline ?? {
+    repair_example: dataset.repair_example,
+    master_data: dataset.master_data,
+    month_start: dataset.month_start,
+    month_end: dataset.month_end,
+  };
+  const { master_data, repair_example } = activeRepairSource;
   const { original_roster, repaired_roster, changed_assignments, newly_created_gaps } =
     repair_example;
 
   const weekWindows = useMemo(
-    () => buildWeekWindows(dataset.month_start, dataset.month_end),
-    [dataset.month_start, dataset.month_end],
+    () => buildWeekWindows(activeRepairSource.month_start, activeRepairSource.month_end),
+    [activeRepairSource.month_start, activeRepairSource.month_end],
   );
 
   // Default to the week where changes are visible (18–24 January 2027)

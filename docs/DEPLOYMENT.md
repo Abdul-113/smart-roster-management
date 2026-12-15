@@ -1,4 +1,4 @@
-# Render Deployment & Verification Guide
+# Render Deployment & Database Migration Guide
 
 This deployment skeleton packages the React/Vite frontend and FastAPI backend into a single Docker image (`Dockerfile`) configured via `render.yaml` for Render Free compute (`512 MB` RAM, `0.1` CPU) and Neon PostgreSQL.
 
@@ -8,94 +8,40 @@ In the Render Dashboard for the `smart-roster` web service (`Environment` tab), 
 
 1. `DATABASE_URL`
    - Pooled Neon PostgreSQL URL (prefer `postgresql+psycopg://...sslmode=require`, though `postgres://` / `postgresql://` are automatically normalized at startup).
-   - Used by FastAPI endpoints (`/health`, `/api/roster/summary`, `/api/benchmark`).
+   - Used by FastAPI endpoints (`/health`, `/api/meta`, `/api/rosters`, `/api/rosters/{id}`, `/api/rosters/{id}/violations`, `/api/rosters/generate`, `/api/jobs/{id}`, `/api/roster/summary`).
 2. `DIRECT_URL`
    - Non-pooled (direct) Neon PostgreSQL URL for Alembic migrations (`alembic upgrade head`).
-3. `BENCHMARK_TOKEN` (temporary)
-   - Long random secret token used only during initial Free-tier solver benchmarking (`POST /api/benchmark`).
-   - When unset or blank, `POST /api/benchmark` is completely disabled (`404 Not Found`).
 
-Do not set `TEST_DATABASE_URL` in Render production.
+`BENCHMARK_TOKEN` is no longer required; the temporary benchmark HTTP endpoint has been removed (use `backend/scripts/benchmark_solver.py` for standalone local read-only benchmarks). Do not set `TEST_DATABASE_URL` in Render production.
 
-## 2. Database Preparation (Before First Live Traffic)
+## 2. Database Migrations & Seed / Backfill
 
-Run migrations and idempotent data population from your workstation or CI against Neon before/after deploying:
+The Docker start command (`uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-10000}`) does **not** run Alembic migrations automatically on container boot. Apply migrations manually against Neon before deploying new releases:
 
 ```bash
 alembic upgrade head
+```
+
+For a fresh database, seed master data and persist January 2027 `v1`:
+
+```bash
 python -m app.seed
 python backend/scripts/persist_january_roster.py
 ```
 
-Running `backend/scripts/persist_january_roster.py` is idempotent: running it twice leaves a single January 2027 `v1` roster in PostgreSQL (`2` planted coverage gaps).
+If an existing January 2027 `v1` roster was persisted without a domain `input_snapshot`, populate it idempotently with:
+
+```bash
+python backend/scripts/backfill_roster_snapshots.py
+```
 
 ## 3. Verifying the Deployed Service
 
-Replace `<SERVICE_URL>` with your Render URL (for example `https://smart-roster.onrender.com`):
+Replace `<SERVICE_URL>` with your Render URL:
 
-### Frontend SPA (`/`)
-
-Open `<SERVICE_URL>/` in a browser or verify HTML delivery:
-
-```bash
-curl -i <SERVICE_URL>/
-```
-
-Deep links (for example `<SERVICE_URL>/roster` or `<SERVICE_URL>/conflicts`) serve `index.html` via SPA fallback, while `/health` and `/api/*` are always handled by FastAPI first.
-
-### Health Check (`/health`)
-
-```bash
-curl -fsS <SERVICE_URL>/health
-```
-
-Expected response (`200 OK`):
-
-```json
-{"status":"ok","database":"reachable"}
-```
-
-### Database-Backed January 2027 Summary (`/api/roster/summary`)
-
-```bash
-curl -fsS <SERVICE_URL>/api/roster/summary
-```
-
-Expected response (`200 OK`, dynamically queried from Neon `rosters`, `employees`, `brands`, and `violations`):
-
-```json
-{
-  "roster_id": 2,
-  "month": "2027-01",
-  "version": 1,
-  "status": "draft",
-  "solver_status": "PARTIAL_WITH_GAPS",
-  "employee_count": 34,
-  "brand_count": 25,
-  "coverage_gap_count": 2
-}
-```
-
-### Temporary Protected Benchmark (`POST /api/benchmark`)
-
-Render Free services do not include Dashboard Shell or one-off jobs. To measure 1-worker CP-SAT solve latency and memory on live Free compute (read-only, without modifying the saved January roster):
-
-```bash
-curl -X POST <SERVICE_URL>/api/benchmark \
-  -H "Authorization: Bearer <YOUR_BENCHMARK_TOKEN>"
-```
-
-Expected behavior:
-- Runs `solve_roster` with `num_search_workers=1` and `time_limit_seconds=15.0` inside FastAPI's worker thread (`def` endpoint), keeping `GET /health` responsive while running.
-- Never writes to PostgreSQL (`db.rollback()` in `finally`).
-- Returns `cp_sat_status`, `roster_outcome`, `elapsed_seconds`, `coverage_gap_count`, `total_shortfall`, `peak_memory_mb`, and `os_max_rss_mb` (Linux `ru_maxrss`).
-- Rejects missing/wrong tokens with `401 Unauthorized` (compared in constant time via `hmac.compare_digest`, never logged).
-- Rejects concurrent benchmark calls with `409 Conflict`.
-
-## 4. Removing the Temporary Benchmark Endpoint After Testing
-
-Once Free-tier solver timing and memory behavior are confirmed:
-
-1. In Render Dashboard -> `Environment`, delete `BENCHMARK_TOKEN` (even before deploying new code, deleting the variable immediately disables `POST /api/benchmark` with `404`).
-2. Remove the `# TEMPORARY BENCHMARK ENDPOINT` route (`benchmark_january_solver` and `_benchmark_lock` / `_extract_benchmark_token` imports) from `backend/app/main.py` and the `BENCHMARK_TOKEN` key from `render.yaml` and `.env.example`.
-3. Remove or adjust the corresponding benchmark endpoint tests in `backend/tests/test_deployment.py` and redeploy.
+- Frontend SPA: `curl -i <SERVICE_URL>/`
+- Health check: `curl -fsS <SERVICE_URL>/health` -> `{"status":"ok","database":"reachable"}`
+- Roster versions: `curl -fsS <SERVICE_URL>/api/rosters`
+- Metadata filters: `curl -fsS <SERVICE_URL>/api/meta`
+- Live roster & recomputed validation: `curl -fsS <SERVICE_URL>/api/rosters/<ID>` and `curl -fsS <SERVICE_URL>/api/rosters/<ID>/violations`
+- Persistent async generation: `curl -X POST <SERVICE_URL>/api/rosters/generate -H "Content-Type: application/json" -d '{"month":"2027-01"}'` and poll `GET <SERVICE_URL>/api/jobs/<JOB_ID>`.

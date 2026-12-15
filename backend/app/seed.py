@@ -25,6 +25,7 @@ from app.models import (  # noqa: E402
     CoverageRuleModel,
     DutyModel,
     EmployeeModel,
+    GenerationJobModel,
     HolidayModel,
     LeaveRequestModel,
     PodModel,
@@ -402,6 +403,7 @@ def reset_database_data(db: Session) -> None:
     """Delete all seeded/application rows in FK-safe order."""
     db.execute(update(PodModel).values(lead_employee_id=None))
     for model_cls in (
+        GenerationJobModel,
         ViolationModel,
         DutyModel,
         RosterDayModel,

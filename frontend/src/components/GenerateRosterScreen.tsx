@@ -1,126 +1,191 @@
 import { useEffect, useRef, useState } from "react";
+import { ApiError, rosterClient } from "../api/rosterClient";
 import type {
-  NonUsableScenarioPayload,
+  GenerationJobResponse,
+  GenerationJobStage,
   PrototypeDataset,
-  SolvedRosterPayload,
 } from "../types/roster";
 import { formatDisplayDate } from "../utils/dateUtils";
 
-type ScenarioKey = "partial_with_gaps" | "valid" | "infeasible" | "timed_out";
+const ACTIVE_JOB_STORAGE_KEY = "smart_roster_active_job_id";
+const POLL_INTERVAL_MS = 2000;
 
 interface GenerateRosterScreenProps {
   dataset: PrototypeDataset;
   onOpenGrid: () => void;
   onOpenConflicts: () => void;
+  onGenerationComplete: (rosterId: number) => Promise<void>;
 }
 
-const SCENARIO_META: Record<
-  ScenarioKey,
-  { label: string; description: string; defaultTimeLimit: string; defaultWorkers: string }
-> = {
-  partial_with_gaps: {
-    label: "January 2027 · Standard dataset (with planted conflicts)",
-    description:
-      "34 employees, 25 brands, 2 unavoidable conflicts (leave overlap on Tue 19 Jan, 3 staff required on Fri 22 Jan).",
-    defaultTimeLimit: "20",
-    defaultWorkers: "4",
+const STAGES: { id: Exclude<GenerationJobStage, "completed" | "failed">; order: number; title: string; detail: string }[] = [
+  {
+    id: "generate",
+    order: 1,
+    title: "1. Generate",
+    detail: "Load database master data, demand map, eligibility, and prior days",
   },
-  valid: {
-    label: "January 2027 · Clean dataset (all backups available)",
-    description:
-      "All 25 brands covered within 100-unit daily capacity, full Mon–Sun weekly offs and 6-day consecutive limit.",
-    defaultTimeLimit: "20",
-    defaultWorkers: "4",
+  {
+    id: "optimise",
+    order: 2,
+    title: "2. Optimise",
+    detail: "Phase 1 shortfall minimisation and Phase 2 S1–S3 preferences (1 worker, shared budget)",
   },
-  infeasible: {
-    label: "January 2027 · Manual lock vs approved leave (H1/H4 conflict)",
-    description:
-      "Manual lock forces Chirag Patel to work on 13 Jan during approved leave; H1 and H4 are never relaxed.",
-    defaultTimeLimit: "5",
-    defaultWorkers: "1",
+  {
+    id: "validate",
+    order: 3,
+    title: "3. Validate",
+    detail: "Independent M2 verification and persistent draft version creation",
   },
-  timed_out: {
-    label: "January 2027 · Zero-second solver timeout",
-    description:
-      "0.0 s time limit stops CP-SAT before finding an incumbent solution (UNKNOWN).",
-    defaultTimeLimit: "0",
-    defaultWorkers: "1",
-  },
-};
+];
 
-const STAGES = [
-  { id: 1, title: "1. Generate", detail: "Build demand map, eligibility, and CP-SAT variables" },
-  { id: 2, title: "2. Optimise", detail: "Phase 1 shortfall minimisation, then Phase 2 preferences" },
-  { id: 3, title: "3. Validate", detail: "Independent M2 rule and publish-gate verification" },
-] as const;
+function stageOrder(stage: GenerationJobStage): number {
+  switch (stage) {
+    case "generate":
+      return 1;
+    case "optimise":
+      return 2;
+    case "validate":
+      return 3;
+    case "completed":
+      return 4;
+    case "failed":
+      return 0;
+  }
+}
 
 export function GenerateRosterScreen({
   dataset,
   onOpenGrid,
   onOpenConflicts,
+  onGenerationComplete,
 }: GenerateRosterScreenProps) {
-  const [selectedMonth, setSelectedMonth] = useState("2027-01");
-  const [scenario, setScenario] = useState<ScenarioKey>("partial_with_gaps");
-  const [timeLimit, setTimeLimit] = useState("20");
-  const [workers, setWorkers] = useState("4");
-  const [optimizePrefs, setOptimizePrefs] = useState(true);
+  const [selectedMonth, setSelectedMonth] = useState(dataset.month || "2027-01");
+  const [job, setJob] = useState<GenerationJobResponse | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const completedRosterNotifiedRef = useRef<number | null>(null);
 
-  const [running, setRunning] = useState(false);
-  const [stageStep, setStageStep] = useState<number>(4); // Start showing ready simulated outcome
-  const [completedScenario, setCompletedScenario] = useState<ScenarioKey>("partial_with_gaps");
+  const isJobActive = job !== null && (job.status === "PENDING" || job.status === "RUNNING");
 
-  const timersRef = useRef<number[]>([]);
+  const handleTerminalJob = async (latest: GenerationJobResponse) => {
+    window.localStorage.removeItem(ACTIVE_JOB_STORAGE_KEY);
+    if (
+      latest.status === "COMPLETED" &&
+      latest.result_roster_id !== null &&
+      completedRosterNotifiedRef.current !== latest.id
+    ) {
+      completedRosterNotifiedRef.current = latest.id;
+      await onGenerationComplete(latest.result_roster_id);
+    }
+  };
 
   useEffect(() => {
-    return () => {
-      for (const t of timersRef.current) {
-        window.clearTimeout(t);
+    const savedId = window.localStorage.getItem(ACTIVE_JOB_STORAGE_KEY);
+    if (!savedId) return;
+    const numericId = Number(savedId);
+    if (Number.isNaN(numericId) || numericId <= 0) {
+      window.localStorage.removeItem(ACTIVE_JOB_STORAGE_KEY);
+      return;
+    }
+
+    let cancelled = false;
+    void (async () => {
+      try {
+        const fetched = await rosterClient.fetchGenerationJob(numericId);
+        if (cancelled) return;
+        setJob(fetched);
+        if (fetched.status === "COMPLETED" || fetched.status === "FAILED") {
+          await handleTerminalJob(fetched);
+        }
+      } catch {
+        if (!cancelled) {
+          window.localStorage.removeItem(ACTIVE_JOB_STORAGE_KEY);
+        }
       }
+    })();
+
+    return () => {
+      cancelled = true;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const handleScenarioChange = (next: ScenarioKey) => {
-    setScenario(next);
-    setTimeLimit(SCENARIO_META[next].defaultTimeLimit);
-    setWorkers(SCENARIO_META[next].defaultWorkers);
-  };
-
-  const runSimulation = () => {
-    for (const t of timersRef.current) {
-      window.clearTimeout(t);
+  useEffect(() => {
+    if (!job || (job.status !== "PENDING" && job.status !== "RUNNING")) {
+      return;
     }
-    timersRef.current = [];
-    setRunning(true);
-    setStageStep(1);
 
-    const t1 = window.setTimeout(() => setStageStep(2), 320);
-    const t2 = window.setTimeout(() => setStageStep(3), 680);
-    const t3 = window.setTimeout(() => {
-      setStageStep(4);
-      setCompletedScenario(scenario);
-      setRunning(false);
-    }, 1020);
-    timersRef.current = [t1, t2, t3];
+    const timer = window.setInterval(() => {
+      void (async () => {
+        try {
+          const updated = await rosterClient.fetchGenerationJob(job.id);
+          setJob(updated);
+          if (updated.status === "COMPLETED" || updated.status === "FAILED") {
+            await handleTerminalJob(updated);
+          }
+        } catch (err) {
+          setErrorBanner(
+            err instanceof Error ? err.message : "Failed to poll job status.",
+          );
+        }
+      })();
+    }, POLL_INTERVAL_MS);
+
+    return () => {
+      window.clearInterval(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [job?.id, job?.status]);
+
+  const handleStartGeneration = async () => {
+    setSubmitting(true);
+    setErrorBanner(null);
+    completedRosterNotifiedRef.current = null;
+    try {
+      const created = await rosterClient.startRosterGeneration(selectedMonth);
+      window.localStorage.setItem(ACTIVE_JOB_STORAGE_KEY, String(created.id));
+      setJob(created);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        setErrorBanner(
+          "Another roster generation job is already active. Wait for it to finish before starting a new draft.",
+        );
+      } else {
+        setErrorBanner(
+          err instanceof Error ? err.message : "Unable to start roster generation.",
+        );
+      }
+    } finally {
+      setSubmitting(false);
+    }
   };
 
-  const activeResult: SolvedRosterPayload | NonUsableScenarioPayload =
-    dataset.simulation_scenarios[completedScenario];
-
-  const isSolvedPayload = (
-    item: SolvedRosterPayload | NonUsableScenarioPayload,
-  ): item is SolvedRosterPayload => "days" in item;
+  const activeOrder = job ? stageOrder(job.stage) : 4;
+  const activeSolverStatus = job?.solver_status ?? dataset.primary_roster.solver_status;
 
   const outcomeBadge = (() => {
-    switch (activeResult.solver_status) {
+    if (job && (job.status === "PENDING" || job.status === "RUNNING")) {
+      return {
+        text: `${job.status} · Stage: ${job.stage}`,
+        cls: "border-[#F5D08A] bg-[#FEF8EC] text-[#9A5B13]",
+      };
+    }
+    if (job && job.status === "FAILED") {
+      return {
+        text: "Failed · Job did not complete",
+        cls: "border-[#FECDCA] bg-[#FEF3F2] text-[#B42318]",
+      };
+    }
+    switch (activeSolverStatus) {
       case "OPTIMAL":
       case "FEASIBLE":
         return {
-          text: `Valid · ${activeResult.solver_status}`,
+          text: `Valid · ${activeSolverStatus}`,
           cls: "border-[#1F5C4D] bg-[#FFFFFF] text-[#1F5C4D]",
         };
       case "PARTIAL_WITH_GAPS":
         return {
-          text: `Partial with gaps · ${activeResult.total_shortfall} shortfall`,
+          text: `Partial with gaps · ${dataset.primary_roster.total_shortfall} shortfall`,
           cls: "border-[#FECDCA] bg-[#FEF3F2] text-[#B42318]",
         };
       case "INFEASIBLE":
@@ -130,13 +195,16 @@ export function GenerateRosterScreen({
         };
       default:
         return {
-          text: "Timed out · No incumbent solution",
+          text: `${activeSolverStatus} · No usable roster`,
           cls: "border-[#F5D08A] bg-[#FEF8EC] text-[#9A5B13]",
         };
     }
   })();
 
-  const solvedData = isSolvedPayload(activeResult) ? activeResult : null;
+  const hasUsableOutcome =
+    job === null
+      ? dataset.primary_roster.has_usable_solution
+      : job.status === "COMPLETED" && job.result_roster_id !== null;
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
@@ -145,27 +213,28 @@ export function GenerateRosterScreen({
           <h1 className="text-[20px] font-semibold tracking-tight text-[#1C1C1A]">
             Generate roster
           </h1>
-          <span className="rounded-[6px] border border-[#E4E4E0] bg-[#F7F7F5] px-2 py-0.5 text-[12px] font-medium text-[#5C5C57]">
-            Simulation · Precomputed M3 CP-SAT outputs
+          <span className="rounded-[6px] border border-[#1F5C4D] bg-[#FFFFFF] px-2 py-0.5 text-[12px] font-medium text-[#1F5C4D]">
+            Live solver · Persistent draft versions
           </span>
         </div>
         <div className="text-[12px] text-[#5C5C57] tabular-nums">
-          Snapshot month: January 2027
+          Active database: Neon PostgreSQL
         </div>
       </header>
 
       <div className="flex-1 overflow-auto p-3">
         <div className="mx-auto flex max-w-[1120px] flex-col gap-3">
-          {/* Configuration bar */}
+          {/* Generation controls */}
           <section className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] p-3">
             <div className="mb-2 text-[13px] font-medium text-[#1C1C1A]">
-              Simulation parameters
+              Generation parameters
             </div>
-            <div className="grid grid-cols-12 gap-2">
-              <div className="col-span-2">
-                <label className="mb-1 block text-[12px] text-[#5C5C57]">Month</label>
+            <div className="grid grid-cols-12 items-end gap-2">
+              <div className="col-span-3">
+                <label className="mb-1 block text-[12px] text-[#5C5C57]">Target month</label>
                 <select
                   value={selectedMonth}
+                  disabled={isJobActive || submitting}
                   onChange={(e) => setSelectedMonth(e.target.value)}
                   className="w-full rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] px-2 py-1.5 text-[13px] text-[#1C1C1A]"
                 >
@@ -173,80 +242,72 @@ export function GenerateRosterScreen({
                 </select>
               </div>
 
-              <div className="col-span-5">
-                <label className="mb-1 block text-[12px] text-[#5C5C57]">
-                  Outcome scenario (simulation)
-                </label>
-                <select
-                  value={scenario}
-                  onChange={(e) => handleScenarioChange(e.target.value as ScenarioKey)}
-                  className="w-full rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] px-2 py-1.5 text-[13px] text-[#1C1C1A]"
-                >
-                  {(Object.keys(SCENARIO_META) as ScenarioKey[]).map((key) => (
-                    <option key={key} value={key}>
-                      {SCENARIO_META[key].label}
-                    </option>
-                  ))}
-                </select>
+              <div className="col-span-6 grid grid-cols-3 gap-2 text-[12px] tabular-nums">
+                <div className="rounded-[6px] border border-[#E4E4E0] bg-[#F7F7F5] px-2.5 py-1.5">
+                  <div className="text-[#5C5C57]">CP-SAT workers</div>
+                  <div className="font-medium text-[#1C1C1A]">1 (locked)</div>
+                </div>
+                <div className="rounded-[6px] border border-[#E4E4E0] bg-[#F7F7F5] px-2.5 py-1.5">
+                  <div className="text-[#5C5C57]">Shared budget</div>
+                  <div className="font-medium text-[#1C1C1A]">10 s total</div>
+                </div>
+                <div className="rounded-[6px] border border-[#E4E4E0] bg-[#F7F7F5] px-2.5 py-1.5">
+                  <div className="text-[#5C5C57]">Output mode</div>
+                  <div className="font-medium text-[#1C1C1A]">New draft version</div>
+                </div>
               </div>
 
-              <div className="col-span-1">
-                <label className="mb-1 block text-[12px] text-[#5C5C57]">Limit (s)</label>
-                <select
-                  value={timeLimit}
-                  onChange={(e) => setTimeLimit(e.target.value)}
-                  className="w-full rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] px-2 py-1.5 text-[13px] text-[#1C1C1A] tabular-nums"
-                >
-                  <option value="0">0</option>
-                  <option value="5">5</option>
-                  <option value="15">15</option>
-                  <option value="20">20</option>
-                </select>
-              </div>
-
-              <div className="col-span-1">
-                <label className="mb-1 block text-[12px] text-[#5C5C57]">Workers</label>
-                <select
-                  value={workers}
-                  onChange={(e) => setWorkers(e.target.value)}
-                  className="w-full rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] px-2 py-1.5 text-[13px] text-[#1C1C1A] tabular-nums"
-                >
-                  <option value="1">1</option>
-                  <option value="4">4</option>
-                </select>
-              </div>
-
-              <div className="col-span-3 flex items-end justify-between gap-2">
-                <label className="flex items-center gap-1.5 py-1.5 text-[12px] text-[#1C1C1A]">
-                  <input
-                    type="checkbox"
-                    checked={optimizePrefs}
-                    onChange={(e) => setOptimizePrefs(e.target.checked)}
-                    className="accent-[#1F5C4D]"
-                  />
-                  Optimise S1–S3
-                </label>
+              <div className="col-span-3 flex justify-end">
                 <button
                   type="button"
-                  disabled={running}
-                  onClick={runSimulation}
-                  className="rounded-[6px] border border-[#1F5C4D] bg-[#1F5C4D] px-3 py-1.5 text-[13px] font-medium text-[#FFFFFF] hover:bg-[#194A3E] disabled:opacity-50"
+                  disabled={isJobActive || submitting}
+                  onClick={() => void handleStartGeneration()}
+                  className="rounded-[6px] border border-[#1F5C4D] bg-[#1F5C4D] px-3 py-1.5 text-[13px] font-medium text-[#FFFFFF] hover:bg-[#194A3E] disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  {running ? "Running…" : "Run simulation"}
+                  {submitting
+                    ? "Starting job…"
+                    : isJobActive
+                      ? `Running (${job?.stage})…`
+                      : "Generate new draft"}
                 </button>
               </div>
             </div>
-            <div className="mt-2 text-[12px] text-[#5C5C57]">
-              {SCENARIO_META[scenario].description}
-            </div>
+
+            {errorBanner && (
+              <div className="mt-2 rounded-[6px] border border-[#FECDCA] bg-[#FEF3F2] px-3 py-2 text-[12px] text-[#B42318]">
+                {errorBanner}
+              </div>
+            )}
           </section>
 
           {/* Stages pipeline */}
           <section className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] p-3">
             <div className="grid grid-cols-3 gap-2">
               {STAGES.map((st) => {
-                const isDone = stageStep > st.id;
-                const isActive = stageStep === st.id && running;
+                const isFailed = job?.status === "FAILED";
+                const isDone =
+                  job === null
+                    ? true
+                    : job.status === "COMPLETED" ||
+                      (!isFailed && activeOrder > st.order);
+                const isActive =
+                  job !== null &&
+                  (job.status === "PENDING" || job.status === "RUNNING") &&
+                  job.stage === st.id;
+
+                let stateLabel = "Pending";
+                let stateColor = "text-[#5C5C57]";
+                if (isDone) {
+                  stateLabel = "Done";
+                  stateColor = "text-[#1F5C4D]";
+                } else if (isActive) {
+                  stateLabel = "Running";
+                  stateColor = "text-[#1F5C4D]";
+                } else if (isFailed) {
+                  stateLabel = "Stopped";
+                  stateColor = "text-[#B42318]";
+                }
+
                 return (
                   <div
                     key={st.id}
@@ -255,23 +316,15 @@ export function GenerateRosterScreen({
                         ? "border-[#1F5C4D] bg-[#F7F7F5]"
                         : isDone
                           ? "border-[#E4E4E0] bg-[#FFFFFF]"
-                          : "border-[#E4E4E0] bg-[#F7F7F5] opacity-60"
+                          : "border-[#E4E4E0] bg-[#F7F7F5] opacity-70"
                     }`}
                   >
                     <div className="flex items-center justify-between">
                       <span className="text-[13px] font-medium text-[#1C1C1A]">
                         {st.title}
                       </span>
-                      <span
-                        className={`text-[12px] font-medium ${
-                          isDone
-                            ? "text-[#1F5C4D]"
-                            : isActive
-                              ? "text-[#1F5C4D]"
-                              : "text-[#5C5C57]"
-                        }`}
-                      >
-                        {isDone ? "Done" : isActive ? "Running" : "Pending"}
+                      <span className={`text-[12px] font-medium ${stateColor}`}>
+                        {stateLabel}
                       </span>
                     </div>
                     <div className="mt-1 text-[12px] text-[#5C5C57]">{st.detail}</div>
@@ -282,151 +335,158 @@ export function GenerateRosterScreen({
           </section>
 
           {/* Outcome panel */}
-          {!running && (
-            <section className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF]">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4E4E0] px-3 py-2.5">
-                <div className="flex items-center gap-2">
-                  <span className="text-[14px] font-semibold text-[#1C1C1A]">
-                    Simulation outcome
-                  </span>
-                  <span
-                    className={`rounded-[6px] border px-2 py-0.5 text-[12px] font-medium tabular-nums ${outcomeBadge.cls}`}
-                  >
-                    {outcomeBadge.text}
-                  </span>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  {completedScenario === "partial_with_gaps" && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={onOpenConflicts}
-                        className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] px-2.5 py-1 text-[12px] font-medium text-[#B42318] hover:bg-[#FEF3F2]"
-                      >
-                        View in Conflict center
-                      </button>
-                      <button
-                        type="button"
-                        onClick={onOpenGrid}
-                        className="rounded-[6px] border border-[#E4E4E0] bg-[#F7F7F5] px-2.5 py-1 text-[12px] font-medium text-[#1F5C4D] hover:bg-[#FFFFFF]"
-                      >
-                        Open Roster grid
-                      </button>
-                    </>
-                  )}
-                </div>
+          <section className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF]">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4E4E0] px-3 py-2.5">
+              <div className="flex items-center gap-2">
+                <span className="text-[14px] font-semibold text-[#1C1C1A]">
+                  {job ? `Job #${job.id} outcome` : "Latest loaded roster outcome"}
+                </span>
+                <span
+                  className={`rounded-[6px] border px-2 py-0.5 text-[12px] font-medium tabular-nums ${outcomeBadge.cls}`}
+                >
+                  {outcomeBadge.text}
+                </span>
               </div>
 
-              <div className="grid grid-cols-5 gap-2 border-b border-[#E4E4E0] bg-[#F7F7F5] px-3 py-2 text-[12px] tabular-nums">
-                <div>
-                  <div className="text-[#5C5C57]">CP-SAT status</div>
-                  <div className="font-medium text-[#1C1C1A]">{activeResult.cp_sat_status}</div>
-                </div>
-                <div>
-                  <div className="text-[#5C5C57]">Roster outcome</div>
-                  <div className="font-medium text-[#1C1C1A]">{activeResult.solver_status}</div>
-                </div>
-                <div>
-                  <div className="text-[#5C5C57]">Elapsed time</div>
-                  <div className="font-medium text-[#1C1C1A]">
-                    {activeResult.elapsed_seconds.toFixed(3)} s
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[#5C5C57]">Total shortfall</div>
-                  <div
-                    className={`font-medium ${
-                      activeResult.total_shortfall > 0 ? "text-[#B42318]" : "text-[#1C1C1A]"
-                    }`}
+              {!isJobActive && hasUsableOutcome && (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={onOpenConflicts}
+                    className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] px-2.5 py-1 text-[12px] font-medium text-[#B42318] hover:bg-[#FEF3F2]"
                   >
-                    {activeResult.total_shortfall}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[#5C5C57]">Publish gate</div>
-                  <div
-                    className={`font-medium ${
-                      activeResult.can_publish ? "text-[#1F5C4D]" : "text-[#B42318]"
-                    }`}
+                    View in Conflict center
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onOpenGrid}
+                    className="rounded-[6px] border border-[#E4E4E0] bg-[#F7F7F5] px-2.5 py-1 text-[12px] font-medium text-[#1F5C4D] hover:bg-[#FFFFFF]"
                   >
-                    {activeResult.can_publish ? "Allowed (0 breaches)" : "Blocked"}
-                  </div>
-                </div>
-              </div>
-
-              {!solvedData ? (
-                <div className="p-4 text-[13px] text-[#1C1C1A]">
-                  <div className="font-medium text-[#B42318]">
-                    No roster was produced ({activeResult.solver_status})
-                  </div>
-                  <div className="mt-1 text-[#5C5C57]">
-                    {(activeResult as NonUsableScenarioPayload).reason}
-                  </div>
-                </div>
-              ) : (
-                <div className="p-3">
-                  <div className="mb-2 text-[12px] font-medium text-[#5C5C57]">
-                    Independent M2 validation summary
-                  </div>
-                  <div className="mb-3 flex flex-wrap gap-2 text-[12px] tabular-nums">
-                    <span className="rounded-[4px] border border-[#E4E4E0] bg-[#F7F7F5] px-2 py-1 text-[#1C1C1A]">
-                      Hard: {solvedData.violation_counts_by_severity.HARD ?? 0}
-                    </span>
-                    <span className="rounded-[4px] border border-[#E4E4E0] bg-[#F7F7F5] px-2 py-1 text-[#1C1C1A]">
-                      Breach: {solvedData.violation_counts_by_severity.BREACH ?? 0}
-                    </span>
-                    <span className="rounded-[4px] border border-[#E4E4E0] bg-[#F7F7F5] px-2 py-1 text-[#1C1C1A]">
-                      Preferences unmet: {solvedData.violation_counts_by_severity.PREFERENCE ?? 0}
-                    </span>
-                    <span className="rounded-[4px] border border-[#E4E4E0] bg-[#F7F7F5] px-2 py-1 text-[#1C1C1A]">
-                      Pending month-end checks: {solvedData.pending_checks.length}
-                    </span>
-                  </div>
-
-                  {solvedData.coverage_gaps.length === 0 ? (
-                    <div className="rounded-[6px] border border-[#E4E4E0] bg-[#F7F7F5] px-3 py-2 text-[13px] text-[#1F5C4D]">
-                      All required brand processes are covered with zero mandatory rule breaches.
-                    </div>
-                  ) : (
-                    <div className="overflow-auto rounded-[6px] border border-[#E4E4E0]">
-                      <table className="w-full border-collapse text-left">
-                        <thead>
-                          <tr className="border-b border-[#E4E4E0] bg-[#F7F7F5] text-[12px] font-medium text-[#5C5C57]">
-                            <th className="px-3 py-1.5">Date</th>
-                            <th className="px-3 py-1.5">Brand</th>
-                            <th className="px-3 py-1.5">Process</th>
-                            <th className="px-3 py-1.5">Required</th>
-                            <th className="px-3 py-1.5">Assigned</th>
-                            <th className="px-3 py-1.5">Reason</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {solvedData.coverage_gaps.map((g) => (
-                            <tr
-                              key={`${g.process_id}-${g.on_date}`}
-                              className="border-b border-[#E4E4E0] text-[12px] last:border-b-0"
-                            >
-                              <td className="px-3 py-1.5 font-medium tabular-nums">
-                                {formatDisplayDate(g.on_date)}
-                              </td>
-                              <td className="px-3 py-1.5">{g.brand_name}</td>
-                              <td className="px-3 py-1.5">{g.process_type}</td>
-                              <td className="px-3 py-1.5 tabular-nums">{g.required}</td>
-                              <td className="px-3 py-1.5 font-medium text-[#B42318] tabular-nums">
-                                {g.actual}
-                              </td>
-                              <td className="px-3 py-1.5 text-[#5C5C57]">{g.reason}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
+                    Open Roster grid
+                  </button>
                 </div>
               )}
-            </section>
-          )}
+            </div>
+
+            <div className="grid grid-cols-5 gap-2 border-b border-[#E4E4E0] bg-[#F7F7F5] px-3 py-2 text-[12px] tabular-nums">
+              <div>
+                <div className="text-[#5C5C57]">Job status</div>
+                <div className="font-medium text-[#1C1C1A]">
+                  {job ? job.status : "LOADED"}
+                </div>
+              </div>
+              <div>
+                <div className="text-[#5C5C57]">Roster outcome</div>
+                <div className="font-medium text-[#1C1C1A]">
+                  {job?.solver_status ?? dataset.primary_roster.solver_status}
+                </div>
+              </div>
+              <div>
+                <div className="text-[#5C5C57]">Elapsed time</div>
+                <div className="font-medium text-[#1C1C1A]">
+                  {(job ? job.elapsed_seconds : dataset.primary_roster.elapsed_seconds).toFixed(3)} s
+                </div>
+              </div>
+              <div>
+                <div className="text-[#5C5C57]">Result roster ID</div>
+                <div className="font-medium text-[#1C1C1A]">
+                  {job ? (job.result_roster_id ?? "—") : "Active version"}
+                </div>
+              </div>
+              <div>
+                <div className="text-[#5C5C57]">Publish gate</div>
+                <div
+                  className={`font-medium ${
+                    dataset.primary_roster.can_publish ? "text-[#1F5C4D]" : "text-[#B42318]"
+                  }`}
+                >
+                  {isJobActive
+                    ? "Running"
+                    : dataset.primary_roster.can_publish
+                      ? "Allowed (0 breaches)"
+                      : "Blocked"}
+                </div>
+              </div>
+            </div>
+
+            {job && (job.status === "FAILED" || (job.status === "COMPLETED" && job.result_roster_id === null)) ? (
+              <div className="p-4 text-[13px] text-[#1C1C1A]">
+                <div className="font-medium text-[#B42318]">
+                  {job.status === "FAILED"
+                    ? "Generation job failed"
+                    : `No roster saved (${job.solver_status ?? "UNKNOWN"})`}
+                </div>
+                <div className="mt-1 text-[#5C5C57]">
+                  {job.error_message ?? "No additional error detail recorded."}
+                </div>
+              </div>
+            ) : !isJobActive && hasUsableOutcome ? (
+              <div className="p-3">
+                <div className="mb-2 text-[12px] font-medium text-[#5C5C57]">
+                  Independent M2 validation summary
+                </div>
+                <div className="mb-3 flex flex-wrap gap-2 text-[12px] tabular-nums">
+                  <span className="rounded-[4px] border border-[#E4E4E0] bg-[#F7F7F5] px-2 py-1 text-[#1C1C1A]">
+                    Hard: {dataset.primary_roster.violation_counts_by_severity.HARD ?? 0}
+                  </span>
+                  <span className="rounded-[4px] border border-[#E4E4E0] bg-[#F7F7F5] px-2 py-1 text-[#1C1C1A]">
+                    Breach: {dataset.primary_roster.violation_counts_by_severity.BREACH ?? 0}
+                  </span>
+                  <span className="rounded-[4px] border border-[#E4E4E0] bg-[#F7F7F5] px-2 py-1 text-[#1C1C1A]">
+                    Preferences unmet:{" "}
+                    {dataset.primary_roster.violation_counts_by_severity.PREFERENCE ?? 0}
+                  </span>
+                  <span className="rounded-[4px] border border-[#E4E4E0] bg-[#F7F7F5] px-2 py-1 text-[#1C1C1A]">
+                    Pending month-end checks: {dataset.primary_roster.pending_checks.length}
+                  </span>
+                </div>
+
+                {dataset.primary_roster.coverage_gaps.length === 0 ? (
+                  <div className="rounded-[6px] border border-[#E4E4E0] bg-[#F7F7F5] px-3 py-2 text-[13px] text-[#1F5C4D]">
+                    All required brand processes are covered with zero mandatory rule breaches.
+                  </div>
+                ) : (
+                  <div className="overflow-auto rounded-[6px] border border-[#E4E4E0]">
+                    <table className="w-full border-collapse text-left">
+                      <thead>
+                        <tr className="border-b border-[#E4E4E0] bg-[#F7F7F5] text-[12px] font-medium text-[#5C5C57]">
+                          <th className="px-3 py-1.5">Date</th>
+                          <th className="px-3 py-1.5">Brand</th>
+                          <th className="px-3 py-1.5">Process</th>
+                          <th className="px-3 py-1.5">Required</th>
+                          <th className="px-3 py-1.5">Assigned</th>
+                          <th className="px-3 py-1.5">Reason</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {dataset.primary_roster.coverage_gaps.map((g) => (
+                          <tr
+                            key={`${g.process_id}-${g.on_date}`}
+                            className="border-b border-[#E4E4E0] text-[12px] last:border-b-0"
+                          >
+                            <td className="px-3 py-1.5 font-medium tabular-nums">
+                              {formatDisplayDate(g.on_date)}
+                            </td>
+                            <td className="px-3 py-1.5">{g.brand_name}</td>
+                            <td className="px-3 py-1.5">{g.process_type}</td>
+                            <td className="px-3 py-1.5 tabular-nums">{g.required}</td>
+                            <td className="px-3 py-1.5 font-medium text-[#B42318] tabular-nums">
+                              {g.actual}
+                            </td>
+                            <td className="px-3 py-1.5 text-[#5C5C57]">{g.reason}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="p-4 text-[13px] text-[#5C5C57]">
+                Polling job progress every 2 seconds. You can safely refresh without losing this job.
+              </div>
+            )}
+          </section>
         </div>
       </div>
     </div>

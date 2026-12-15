@@ -1,50 +1,115 @@
-"""FastAPI application for health checks, database summary, temporary benchmark, and SPA serving."""
+"""FastAPI application serving read APIs, persistent generation jobs, health check, and SPA."""
 
 from __future__ import annotations
 
-import hmac
+import logging
 import os
-import threading
+from contextlib import asynccontextmanager
 from datetime import date
 from pathlib import Path
 from typing import Any
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Response, status
+from fastapi import Depends, FastAPI, HTTPException, Response, status
 from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload, sessionmaker
 
-from app.benchmark import run_january_benchmark
 from app.config import ROOT_DIR, load_root_env
-from app.db import check_db_connectivity, get_db
-from app.models import BrandModel, EmployeeModel, RosterModel, ViolationModel
+from app.db import check_db_connectivity, get_db, get_session_factory
+from app.jobs import (
+    DEFAULT_JOB_TIME_LIMIT_SECONDS,
+    DEFAULT_JOB_WORKERS,
+    ActiveGenerationJobConflictError,
+    create_generation_job,
+    mark_abandoned_generation_jobs,
+    parse_month_str,
+    serialize_job,
+    start_generation_job_thread,
+)
+from app.models import (
+    BrandModel,
+    EmployeeModel,
+    GenerationJobModel,
+    PodModel,
+    ProcessModel,
+    RosterDayModel,
+    RosterModel,
+    ShiftModel,
+    ViolationModel,
+)
+from app.roster_views import build_roster_detail_payload, recompute_roster_validation
+from app.snapshots import MissingInputSnapshotError, has_valid_input_snapshot
+from roster_core.rules import month_bounds, parse_operating_weekdays
 
-app = FastAPI(title="Smart Roster Management API", version="0.2.0")
+logger = logging.getLogger(__name__)
 
-# Guard against concurrent solver benchmarks on constrained Free-tier compute.
-_benchmark_lock = threading.Lock()
+
+class GenerateRosterRequest(BaseModel):
+    """Public request payload for starting a persistent roster generation job."""
+
+    month: str = Field(default="2027-01", pattern=r"^\d{4}-\d{2}$")
+
+
+def _cleanup_abandoned_jobs_on_startup(fastapi_app: FastAPI) -> None:
+    """Detect and fail any generation jobs orphaned by a previous server restart."""
+    if os.getenv("SKIP_STARTUP_JOB_CLEANUP") == "1":
+        return
+
+    load_root_env()
+    if get_db in fastapi_app.dependency_overrides:
+        override_gen = fastapi_app.dependency_overrides[get_db]()
+        try:
+            db = next(override_gen)
+            mark_abandoned_generation_jobs(db)
+        except Exception:
+            logger.exception("Failed to mark abandoned generation jobs using overridden DB session")
+        finally:
+            try:
+                override_gen.close()
+            except Exception:
+                pass
+        return
+
+    if not os.getenv("DATABASE_URL", "").strip():
+        return
+
+    try:
+        session_local = get_session_factory()
+        with session_local() as db:
+            mark_abandoned_generation_jobs(db)
+    except Exception:
+        logger.exception("Startup cleanup of abandoned generation jobs failed")
+
+
+@asynccontextmanager
+async def lifespan(fastapi_app: FastAPI):
+    _cleanup_abandoned_jobs_on_startup(fastapi_app)
+    yield
+
+
+app = FastAPI(title="Smart Roster Management API", version="0.3.0", lifespan=lifespan)
 
 
 def _resolve_frontend_dist_dir() -> Path:
-    """Resolve built frontend distribution directory."""
     configured = os.getenv("FRONTEND_DIST_DIR", "").strip()
     if configured:
         return Path(configured)
     return ROOT_DIR / "frontend" / "dist"
 
 
-def _extract_benchmark_token(
-    authorization: str | None,
-    x_benchmark_token: str | None,
-) -> str | None:
-    """Extract benchmark token from Authorization: Bearer or X-Benchmark-Token header."""
-    if authorization:
-        scheme, _, value = authorization.partition(" ")
-        if scheme.lower() == "bearer" and value.strip():
-            return value.strip()
-    if x_benchmark_token and x_benchmark_token.strip():
-        return x_benchmark_token.strip()
-    return None
+def _load_roster_with_days(db: Session, roster_id: int) -> RosterModel:
+    roster = db.scalar(
+        select(RosterModel)
+        .options(selectinload(RosterModel.roster_days).selectinload(RosterDayModel.duties))
+        .where(RosterModel.id == roster_id)
+    )
+    if roster is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Roster {roster_id} not found.",
+        )
+    return roster
 
 
 @app.get("/health")
@@ -64,7 +129,7 @@ def health(response: Response, db: Session = Depends(get_db)) -> dict[str, str]:
 
 @app.get("/api/roster/summary")
 def get_january_roster_summary(db: Session = Depends(get_db)) -> dict[str, Any]:
-    """Return persisted summary metrics for the January 2027 roster."""
+    """Return persisted summary metrics for the latest January 2027 roster."""
     jan_month = date(2027, 1, 1)
     roster = db.scalar(
         select(RosterModel)
@@ -106,44 +171,177 @@ def get_january_roster_summary(db: Session = Depends(get_db)) -> dict[str, Any]:
     }
 
 
-# TEMPORARY BENCHMARK ENDPOINT — remove before production launch (see docs/DEPLOYMENT.md).
-@app.post("/api/benchmark")
-def benchmark_january_solver(
-    authorization: str | None = Header(default=None),
-    x_benchmark_token: str | None = Header(default=None),
-    db: Session = Depends(get_db),
-) -> dict[str, Any]:
-    """Run read-only 1-worker benchmark for January 2027 (plain def for worker-thread execution)."""
-    load_root_env()
-    expected_token = os.getenv("BENCHMARK_TOKEN", "").strip()
-    if not expected_token:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Benchmark endpoint is disabled.",
+@app.get("/api/meta")
+def get_meta(db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Return active pods, brands, shifts, and processes for frontend filters."""
+    pods = db.scalars(
+        select(PodModel).where(PodModel.active.is_(True)).order_by(PodModel.id)
+    ).all()
+    brands = db.scalars(
+        select(BrandModel).where(BrandModel.active.is_(True)).order_by(BrandModel.id)
+    ).all()
+    shifts = db.scalars(
+        select(ShiftModel).where(ShiftModel.active.is_(True)).order_by(ShiftModel.id)
+    ).all()
+    processes = db.scalars(
+        select(ProcessModel).where(ProcessModel.active.is_(True)).order_by(ProcessModel.id)
+    ).all()
+
+    brand_by_id = {b.id: b.name for b in brands}
+    shift_by_id = {s.id: s.name for s in shifts}
+
+    return {
+        "pods": [
+            {
+                "id": p.id,
+                "name": p.name,
+                "lead_employee_id": p.lead_employee_id,
+            }
+            for p in pods
+        ],
+        "brands": [{"id": b.id, "name": b.name} for b in brands],
+        "shifts": [
+            {
+                "id": s.id,
+                "name": s.name,
+                "starts_at": s.starts_at.isoformat(),
+                "ends_at": s.ends_at.isoformat(),
+            }
+            for s in shifts
+        ],
+        "processes": [
+            {
+                "id": proc.id,
+                "brand_id": proc.brand_id,
+                "brand_name": brand_by_id.get(proc.brand_id, f"Brand {proc.brand_id}"),
+                "shift_id": proc.shift_id,
+                "shift_name": shift_by_id.get(proc.shift_id, f"Shift {proc.shift_id}"),
+                "type": proc.type,
+                "operating_weekdays": sorted(parse_operating_weekdays(proc.operating_weekdays)),
+                "closed_on_holidays": proc.closed_on_holidays,
+                "load_units": proc.load_units,
+            }
+            for proc in processes
+        ],
+    }
+
+
+@app.get("/api/rosters")
+def list_rosters(db: Session = Depends(get_db)) -> dict[str, Any]:
+    """List available persisted roster months and versions."""
+    rosters = db.scalars(
+        select(RosterModel).order_by(RosterModel.month.desc(), RosterModel.version.desc())
+    ).all()
+
+    gap_counts = {
+        rid: int(cnt)
+        for rid, cnt in db.execute(
+            select(ViolationModel.roster_id, func.count(ViolationModel.id))
+            .where(ViolationModel.code == "C1_COVERAGE_SHORTFALL")
+            .group_by(ViolationModel.roster_id)
+        ).all()
+    }
+    day_counts = {
+        rid: int(cnt)
+        for rid, cnt in db.execute(
+            select(RosterDayModel.roster_id, func.count(RosterDayModel.id)).group_by(
+                RosterDayModel.roster_id
+            )
+        ).all()
+    }
+
+    items: list[dict[str, Any]] = []
+    for r in rosters:
+        m_start, m_end = month_bounds(r.month.year, r.month.month)
+        items.append(
+            {
+                "id": r.id,
+                "month": r.month.strftime("%Y-%m"),
+                "month_start": m_start.isoformat(),
+                "month_end": m_end.isoformat(),
+                "version": r.version,
+                "parent_id": r.parent_id,
+                "status": r.status,
+                "solver_status": r.solver_status,
+                "has_input_snapshot": has_valid_input_snapshot(r.input_snapshot),
+                "day_count": day_counts.get(r.id, 0),
+                "coverage_gap_count": gap_counts.get(r.id, 0),
+            }
         )
 
-    provided_token = _extract_benchmark_token(authorization, x_benchmark_token)
-    if provided_token is None or not hmac.compare_digest(
-        provided_token.encode("utf-8"),
-        expected_token.encode("utf-8"),
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or missing benchmark token.",
-        )
+    return {"rosters": items}
 
-    if not _benchmark_lock.acquire(blocking=False):
+
+@app.get("/api/rosters/{roster_id}")
+def get_roster_detail(roster_id: int, db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Return full roster grid, daily coverage summary, and snapshot-recomputed validation."""
+    roster = _load_roster_with_days(db, roster_id)
+    try:
+        return build_roster_detail_payload(roster)
+    except MissingInputSnapshotError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="A benchmark run is already in progress.",
-        )
+            detail=str(exc),
+        ) from exc
+
+
+@app.get("/api/rosters/{roster_id}/violations")
+def get_roster_violations(roster_id: int, db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Recompute all M1/M2 violations directly from persisted roster and its original input_snapshot."""
+    roster = _load_roster_with_days(db, roster_id)
+    try:
+        _, _, _, bundle = recompute_roster_validation(roster)
+        return bundle
+    except MissingInputSnapshotError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+
+
+@app.post("/api/rosters/generate", status_code=status.HTTP_202_ACCEPTED)
+def generate_roster_job(
+    payload: GenerateRosterRequest,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Create a persistent generation job and launch M3 in a background worker thread."""
+    try:
+        year, month, _ = parse_month_str(payload.month)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
     try:
-        metrics = run_january_benchmark(db, year=2027, month=1, time_limit_seconds=15.0)
-        return metrics.to_dict()
-    finally:
-        db.rollback()
-        _benchmark_lock.release()
+        job = create_generation_job(db, year=year, month=month)
+    except ActiveGenerationJobConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+    session_factory = sessionmaker(
+        bind=db.get_bind(),
+        autocommit=False,
+        autoflush=False,
+        expire_on_commit=False,
+    )
+    start_generation_job_thread(
+        job.id,
+        session_factory,
+        year=year,
+        month=month,
+        time_limit_seconds=DEFAULT_JOB_TIME_LIMIT_SECONDS,
+        workers=DEFAULT_JOB_WORKERS,
+    )
+    return serialize_job(job)
+
+
+@app.get("/api/jobs/{job_id}")
+def get_generation_job(job_id: int, db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Return persistent status, stage, actual elapsed time, and outcome for a generation job."""
+    job = db.get(GenerationJobModel, job_id)
+    if job is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Generation job {job_id} not found.",
+        )
+    return serialize_job(job)
 
 
 @app.get("/", include_in_schema=False)

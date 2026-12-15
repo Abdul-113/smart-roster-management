@@ -10,12 +10,15 @@ from sqlalchemy import (
     CheckConstraint,
     Date,
     DateTime,
+    Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
     Time,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -390,3 +393,43 @@ class ViolationModel(Base):
 
     roster: Mapped[RosterModel] = relationship(back_populates="violations")
     process: Mapped[ProcessModel | None] = relationship()
+
+
+class GenerationJobModel(Base):
+    """Persistent async generation job tracking with atomic single-active lock."""
+
+    __tablename__ = "generation_jobs"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('PENDING', 'RUNNING', 'COMPLETED', 'FAILED')",
+            name="ck_generation_jobs_status",
+        ),
+        CheckConstraint(
+            "stage IN ('generate', 'optimise', 'validate', 'completed', 'failed')",
+            name="ck_generation_jobs_stage",
+        ),
+        Index(
+            "uq_generation_jobs_single_active",
+            text("(1)"),
+            unique=True,
+            postgresql_where=text("status IN ('PENDING', 'RUNNING')"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    month: Mapped[date] = mapped_column(Date, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="PENDING")
+    stage: Mapped[str] = mapped_column(String(20), nullable=False, default="generate")
+    workers: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    time_limit_seconds: Mapped[float] = mapped_column(Float, nullable=False, default=10.0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    elapsed_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
+    result_roster_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("rosters.id", ondelete="SET NULL"), nullable=True
+    )
+    solver_status: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    result_roster: Mapped[RosterModel | None] = relationship()

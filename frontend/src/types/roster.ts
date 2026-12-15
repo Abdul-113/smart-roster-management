@@ -239,3 +239,91 @@ export interface PrototypeDataset {
     timed_out: NonUsableScenarioPayload;
   };
 }
+
+export interface RosterVersionSummary {
+  id: number;
+  month: string;
+  month_start: string;
+  month_end: string;
+  version: number;
+  parent_id: number | null;
+  status: string;
+  solver_status: SolverStatus;
+  has_input_snapshot: boolean;
+  day_count: number;
+  coverage_gap_count: number;
+}
+
+export interface ShiftMetaItem {
+  id: number;
+  name: string;
+  starts_at: string;
+  ends_at: string;
+}
+
+export interface MetaResponse {
+  pods: PodItem[];
+  brands: BrandItem[];
+  shifts: ShiftMetaItem[];
+  processes: ProcessItem[];
+}
+
+export interface ViolationsResponse {
+  roster_id: number;
+  month: string;
+  version: number;
+  status: string;
+  solver_status: SolverStatus;
+  can_publish: boolean;
+  total_shortfall: number;
+  violation_counts_by_severity: Record<string, number>;
+  violation_counts_by_code: Record<string, number>;
+  pending_checks: PendingCheckItem[];
+  coverage_gaps: CoverageGapItem[];
+  violations: ViolationItem[];
+}
+
+export interface RosterDetailResponse {
+  id: number;
+  month: string;
+  month_start: string;
+  month_end: string;
+  version: number;
+  parent_id: number | null;
+  status: string;
+  solver_status: SolverStatus;
+  master_data: {
+    pods: PodItem[];
+    employees: EmployeeItem[];
+    brands: BrandItem[];
+    processes: ProcessItem[];
+    holidays: HolidayItem[];
+    leaves: LeaveItem[];
+  };
+  roster: SolvedRosterPayload;
+}
+
+export type GenerationJobStatus = "PENDING" | "RUNNING" | "COMPLETED" | "FAILED";
+export type GenerationJobStage =
+  | "generate"
+  | "optimise"
+  | "validate"
+  | "completed"
+  | "failed";
+
+export interface GenerationJobResponse {
+  id: number;
+  job_id: number;
+  month: string;
+  status: GenerationJobStatus;
+  stage: GenerationJobStage;
+  workers: number;
+  time_limit_seconds: number;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  elapsed_seconds: number;
+  result_roster_id: number | null;
+  solver_status: SolverStatus | null;
+  error_message: string | null;
+}

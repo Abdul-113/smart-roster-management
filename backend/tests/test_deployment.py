@@ -1,8 +1,7 @@
-"""Deployment skeleton tests: SPA fallback, /api/roster/summary, persist idempotency, and benchmark auth."""
+"""Deployment skeleton tests: SPA fallback, /api/roster/summary, persist idempotency, and benchmark removal."""
 
 from __future__ import annotations
 
-import inspect
 import sys
 from datetime import date
 from pathlib import Path
@@ -11,7 +10,7 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
-from sqlalchemy import func, select
+from sqlalchemy import select
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 BACKEND_DIR = ROOT_DIR / "backend"
@@ -20,8 +19,8 @@ if str(BACKEND_DIR) not in sys.path:
 
 from app.config import get_database_url, get_test_database_url  # noqa: E402
 from app.db import create_app_engine, get_db, get_session_factory  # noqa: E402
-from app.main import _benchmark_lock, app, benchmark_january_solver  # noqa: E402
-from app.models import BrandModel, EmployeeModel, RosterDayModel, RosterModel, ViolationModel  # noqa: E402
+from app.main import app  # noqa: E402
+from app.models import RosterModel  # noqa: E402
 from app.seed import reset_database_data, seed_database  # noqa: E402
 from scripts.persist_january_roster import persist_monthly_roster  # noqa: E402
 
@@ -55,12 +54,7 @@ def seeded_test_db(deploy_test_engine):
         session.rollback()
 
 
-# ---------------------------------------------------------------------------
-# 1. API route precedence & SPA static serving / fallback
-# ---------------------------------------------------------------------------
-
-
-def test_spa_static_serving_and_api_precedence(
+def test_spa_static_serving_api_precedence_and_benchmark_removed(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -72,6 +66,7 @@ def test_spa_static_serving_and_api_precedence(
     (tmp_path / "outside.txt").write_text("SECRET", encoding="utf-8")
 
     monkeypatch.setenv("FRONTEND_DIST_DIR", str(dist_dir))
+    monkeypatch.setenv("SKIP_STARTUP_JOB_CLEANUP", "1")
 
     def _ok_db():
         yield object()
@@ -79,6 +74,9 @@ def test_spa_static_serving_and_api_precedence(
     app.dependency_overrides[get_db] = _ok_db
     monkeypatch.setattr("app.main.check_db_connectivity", lambda db: True)
     try:
+        route_paths = {route.path for route in app.routes}
+        assert "/api/benchmark" not in route_paths
+
         with TestClient(app) as client:
             root_resp = client.get("/")
             assert root_resp.status_code == 200
@@ -100,6 +98,9 @@ def test_spa_static_serving_and_api_precedence(
             assert api_miss.status_code == 404
             assert api_miss.json()["detail"] == "Not found."
 
+            benchmark_post = client.post("/api/benchmark")
+            assert benchmark_post.status_code in (404, 405)
+
             health_resp = client.get("/health")
             assert health_resp.status_code == 200
             assert health_resp.json() == {"status": "ok", "database": "reachable"}
@@ -107,15 +108,12 @@ def test_spa_static_serving_and_api_precedence(
         app.dependency_overrides.clear()
 
 
-# ---------------------------------------------------------------------------
-# 2. Idempotent persistence & /api/roster/summary (isolated test DB + live Neon)
-# ---------------------------------------------------------------------------
-
-
 def test_persist_january_idempotent_and_summary_endpoint(
     seeded_test_db,
     deploy_test_engine,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("SKIP_STARTUP_JOB_CLEANUP", "1")
     SessionLocal = get_session_factory(deploy_test_engine)
 
     def _override_db():
@@ -125,11 +123,9 @@ def test_persist_january_idempotent_and_summary_endpoint(
     app.dependency_overrides[get_db] = _override_db
     try:
         with TestClient(app) as client:
-            # Before January is persisted, summary returns 404 rather than hardcoded counts.
             missing_resp = client.get("/api/roster/summary")
             assert missing_resp.status_code == 404
 
-            # First run persists January 2027 v1; second run is idempotent.
             first = persist_monthly_roster(seeded_test_db, year=2027, month=1)
             second = persist_monthly_roster(seeded_test_db, year=2027, month=1)
 
@@ -158,8 +154,9 @@ def test_persist_january_idempotent_and_summary_endpoint(
         app.dependency_overrides.clear()
 
 
-def test_live_neon_summary_endpoint_readonly() -> None:
-    """Verify GET /api/roster/summary against the persisted Neon database without mutating data."""
+def test_live_neon_read_endpoints_readonly(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify live Neon read endpoints (summary, meta, rosters, detail, violations) without mutations."""
+    monkeypatch.setenv("SKIP_STARTUP_JOB_CLEANUP", "1")
     engine = create_app_engine(get_database_url())
     SessionLocal = get_session_factory(engine)
 
@@ -182,79 +179,41 @@ def test_live_neon_summary_endpoint_readonly() -> None:
             assert data["employee_count"] >= 30
             assert data["brand_count"] >= 25
             assert data["coverage_gap_count"] == 2
+
+            meta_resp = client.get("/api/meta")
+            assert meta_resp.status_code == 200
+            meta = meta_resp.json()
+            assert len(meta["pods"]) == 4
+            assert len(meta["brands"]) == 25
+            assert len(meta["processes"]) >= 40
+
+            rosters_resp = client.get("/api/rosters")
+            assert rosters_resp.status_code == 200
+            jan_rows = [r for r in rosters_resp.json()["rosters"] if r["month"] == "2027-01"]
+            assert jan_rows
+            assert jan_rows[0]["has_input_snapshot"] is True
+
+            jan_id = jan_rows[0]["id"]
+            detail_resp = client.get(f"/api/rosters/{jan_id}")
+            assert detail_resp.status_code == 200
+            detail = detail_resp.json()
+            assert detail["month"] == "2027-01"
+            assert len(detail["master_data"]["employees"]) == 34
+            assert len(detail["roster"]["coverage_gaps"]) == 2
+
+            viol_resp = client.get(f"/api/rosters/{jan_id}/violations")
+            assert viol_resp.status_code == 200
+            viol = viol_resp.json()
+            assert viol["total_shortfall"] == 2
+            assert len(viol["coverage_gaps"]) == 2
+            for gap in viol["coverage_gaps"]:
+                assert gap["brand_name"]
+                assert gap["process_type"]
+                assert gap["required"] >= 1
+                assert "eligible" in gap
+                assert "actual" in gap
+                assert "replacement_candidates" in gap
+                assert gap["reason"]
     finally:
         app.dependency_overrides.clear()
         engine.dispose()
-
-
-# ---------------------------------------------------------------------------
-# 3. Protected temporary benchmark endpoint safety & non-mutation
-# ---------------------------------------------------------------------------
-
-
-def test_benchmark_endpoint_auth_concurrency_and_readonly(
-    seeded_test_db,
-    deploy_test_engine,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    assert not inspect.iscoroutinefunction(benchmark_january_solver)
-
-    persist_monthly_roster(seeded_test_db, year=2027, month=1)
-    before_rosters = int(seeded_test_db.scalar(select(func.count(RosterModel.id))) or 0)
-    before_days = int(seeded_test_db.scalar(select(func.count(RosterDayModel.id))) or 0)
-    before_violations = int(seeded_test_db.scalar(select(func.count(ViolationModel.id))) or 0)
-
-    SessionLocal = get_session_factory(deploy_test_engine)
-
-    def _override_db():
-        with SessionLocal() as session:
-            yield session
-
-    app.dependency_overrides[get_db] = _override_db
-    monkeypatch.setattr("app.main.load_root_env", lambda: None)
-    try:
-        with TestClient(app) as client:
-            # 1. Disabled entirely when BENCHMARK_TOKEN is unset.
-            monkeypatch.delenv("BENCHMARK_TOKEN", raising=False)
-            assert client.post("/api/benchmark").status_code == 404
-
-            # 2. Missing or wrong token rejected with 401.
-            monkeypatch.setenv("BENCHMARK_TOKEN", "top-secret-bench-token")
-            assert client.post("/api/benchmark").status_code == 401
-            assert (
-                client.post(
-                    "/api/benchmark",
-                    headers={"Authorization": "Bearer wrong-token"},
-                ).status_code
-                == 401
-            )
-
-            # 3. Reject concurrent execution with 409 Conflict.
-            assert _benchmark_lock.acquire(blocking=False)
-            try:
-                busy_resp = client.post(
-                    "/api/benchmark",
-                    headers={"Authorization": "Bearer top-secret-bench-token"},
-                )
-                assert busy_resp.status_code == 409
-            finally:
-                _benchmark_lock.release()
-
-            # 4. Authorized request succeeds and leaves persisted DB data untouched.
-            ok_resp = client.post(
-                "/api/benchmark",
-                headers={"Authorization": "Bearer top-secret-bench-token"},
-            )
-            assert ok_resp.status_code == 200
-            result = ok_resp.json()
-            assert result["roster_outcome"] == "PARTIAL_WITH_GAPS"
-            assert result["coverage_gap_count"] == 2
-            assert result["elapsed_seconds"] > 0
-            assert result["peak_memory_mb"] is not None
-    finally:
-        app.dependency_overrides.clear()
-
-    seeded_test_db.expire_all()
-    assert int(seeded_test_db.scalar(select(func.count(RosterModel.id))) or 0) == before_rosters
-    assert int(seeded_test_db.scalar(select(func.count(RosterDayModel.id))) or 0) == before_days
-    assert int(seeded_test_db.scalar(select(func.count(ViolationModel.id))) or 0) == before_violations

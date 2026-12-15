@@ -16,6 +16,7 @@ import type {
   EmployeeItem,
   PrototypeDataset,
   RosterDayEntry,
+  RosterVersionSummary,
   ViolationItem,
 } from "../types/roster";
 import {
@@ -33,6 +34,9 @@ interface RosterGridScreenProps {
   onSelectDate: (isoDate: string | null) => void;
   focusDate?: string | null;
   onNavigateConflicts?: () => void;
+  rosterVersions?: RosterVersionSummary[];
+  selectedRosterId?: number | null;
+  onSelectRoster?: (rosterId: number) => void;
 }
 
 const OFF_STATUS_LABEL: Record<RosterDayEntry["status"], string> = {
@@ -52,6 +56,9 @@ export function RosterGridScreen({
   onSelectDate,
   focusDate,
   onNavigateConflicts,
+  rosterVersions = [],
+  selectedRosterId = null,
+  onSelectRoster,
 }: RosterGridScreenProps) {
   const { master_data, primary_roster } = dataset;
 
@@ -367,8 +374,29 @@ export function RosterGridScreen({
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4E4E0] bg-[#FFFFFF] px-4 py-2.5">
         <div className="flex items-center gap-3">
           <h1 className="text-[20px] font-semibold tracking-tight text-[#1C1C1A]">
-            January 2027 roster
+            {dataset.month === "2027-01" ? "January 2027 roster" : `${dataset.month} roster`}
           </h1>
+          {rosterVersions.length > 0 && onSelectRoster && (
+            <select
+              aria-label="Select roster version"
+              value={selectedRosterId ?? ""}
+              onChange={(e) => {
+                const nextId = Number(e.target.value);
+                if (!Number.isNaN(nextId)) {
+                  onSelectRoster(nextId);
+                }
+              }}
+              className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] px-2 py-0.5 text-[12px] font-medium text-[#1C1C1A] tabular-nums"
+            >
+              {rosterVersions
+                .filter((rv) => rv.has_input_snapshot)
+                .map((rv) => (
+                  <option key={rv.id} value={rv.id}>
+                    {rv.month} · v{rv.version} ({rv.status})
+                  </option>
+                ))}
+            </select>
+          )}
           {primary_roster.can_publish ? (
             <span className="rounded-[6px] border border-[#1F5C4D] bg-[#FFFFFF] px-2 py-0.5 text-[12px] font-medium text-[#1F5C4D]">
               Valid · Ready to publish

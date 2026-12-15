@@ -20,6 +20,7 @@ from app.config import get_database_url  # noqa: E402
 from app.db import create_app_engine, get_session_factory  # noqa: E402
 from app.models import RosterModel, ViolationModel  # noqa: E402
 from app.repository import load_roster_input_from_db, save_roster_version  # noqa: E402
+from app.snapshots import roster_input_to_snapshot  # noqa: E402
 from roster_core.solver import SolveOptions, solve_roster  # noqa: E402
 
 
@@ -78,6 +79,13 @@ def persist_monthly_roster(
             f"Solver did not return a usable roster plan (status={result.solver_status.value})."
         )
 
+    snapshot = roster_input_to_snapshot(roster_input)
+    snapshot["metadata"] = {
+        "source": "persist_january_roster",
+        "elapsed_seconds": round(result.elapsed_seconds, 4),
+        "total_shortfall": result.total_shortfall,
+    }
+
     roster_row = save_roster_version(
         db,
         result.roster_plan,
@@ -85,13 +93,7 @@ def persist_monthly_roster(
         version=1,
         status="draft",
         solver_status=result.solver_status.value,
-        input_snapshot={
-            "source": "persist_january_roster",
-            "year": year,
-            "month": month,
-            "elapsed_seconds": round(result.elapsed_seconds, 4),
-            "total_shortfall": result.total_shortfall,
-        },
+        input_snapshot=snapshot,
     )
     db.commit()
 
