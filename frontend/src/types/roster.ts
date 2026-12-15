@@ -1,0 +1,241 @@
+export type RosterDayStatus =
+  | "working"
+  | "weekly_off"
+  | "holiday"
+  | "leave"
+  | "comp_off"
+  | "inactive";
+
+export type ViolationSeverity = "HARD" | "BREACH" | "PREFERENCE";
+
+export type SolverStatus =
+  | "OPTIMAL"
+  | "FEASIBLE"
+  | "PARTIAL_WITH_GAPS"
+  | "INFEASIBLE"
+  | "UNKNOWN"
+  | "MANUAL";
+
+export interface PodItem {
+  id: number;
+  name: string;
+  lead_employee_id: number | null;
+}
+
+export interface EmployeeItem {
+  id: number;
+  pod_id: number;
+  pod_name: string;
+  name: string;
+  daily_capacity: number;
+  weekly_offs: number;
+  max_consecutive_days: number;
+}
+
+export interface BrandItem {
+  id: number;
+  name: string;
+}
+
+export interface ProcessItem {
+  id: number;
+  brand_id: number;
+  brand_name: string;
+  shift_id: number;
+  shift_name: string;
+  type: string;
+  operating_weekdays: number[];
+  closed_on_holidays: boolean;
+  load_units: number;
+}
+
+export interface HolidayItem {
+  id: number;
+  on_date: string;
+  name: string;
+}
+
+export interface LeaveItem {
+  id: number;
+  employee_id: number;
+  starts_on: string;
+  ends_on: string;
+  type: "planned" | "unplanned" | "comp_off";
+  status: "pending" | "approved" | "rejected" | "cancelled";
+}
+
+export interface DutyAllocation {
+  process_id: number;
+  brand_id: number;
+  brand_name: string;
+  process_type: string;
+  load_units: number;
+  is_cover: boolean;
+  locked: boolean;
+  role: "primary" | "backup";
+}
+
+export interface RosterDayEntry {
+  employee_id: number;
+  on_date: string;
+  status: RosterDayStatus;
+  is_weekly_off: boolean;
+  locked: boolean;
+  load_units: number;
+  daily_capacity: number;
+  duties: DutyAllocation[];
+}
+
+export interface ReplacementCandidate {
+  employee_id: number;
+  employee_name: string;
+  pod_name: string;
+  role: "primary" | "backup";
+  current_load: number;
+  daily_capacity: number;
+  remaining_capacity: number;
+}
+
+export interface CannotCoverReason {
+  employee_id: number;
+  employee_name: string;
+  pod_name: string;
+  role: "primary" | "backup";
+  reason: string;
+}
+
+export interface CoverageGapItem {
+  brand_id: number;
+  brand_name: string;
+  process_id: number;
+  process_type: string;
+  on_date: string;
+  required: number;
+  eligible: number;
+  actual: number;
+  shortfall: number;
+  reason: string;
+  replacement_candidates: ReplacementCandidate[];
+  cannot_cover_reasons: CannotCoverReason[];
+}
+
+export interface DailyCoverageSummary {
+  on_date: string;
+  holiday_name: string | null;
+  required_process_count: number;
+  covered_process_count: number;
+  gap_count: number;
+  total_shortfall: number;
+  working_employee_ids: number[];
+  weekly_off_employee_ids: number[];
+  holiday_employee_ids: number[];
+  leave_employee_ids: number[];
+  comp_off_employee_ids: number[];
+  gaps: CoverageGapItem[];
+}
+
+export interface ViolationItem {
+  violation_key: string;
+  code: string;
+  severity: ViolationSeverity;
+  on_date: string;
+  process_id: number | null;
+  process_type: string | null;
+  brand_id: number | null;
+  brand_name: string | null;
+  employee_ids: number[];
+  employee_names: string[];
+  message: string;
+  involves_lock: boolean;
+  eligible_count: number | null;
+  details: Record<string, unknown>;
+  replacement_candidates: ReplacementCandidate[];
+  cannot_cover_reasons: CannotCoverReason[];
+}
+
+export interface PendingCheckItem {
+  code: string;
+  employee_id: number;
+  week_start: string;
+  week_end: string;
+  status: string;
+  reason: string;
+}
+
+export interface SolvedRosterPayload {
+  cp_sat_status: string;
+  solver_status: SolverStatus;
+  elapsed_seconds: number;
+  total_shortfall: number;
+  has_usable_solution: boolean;
+  can_publish: boolean;
+  violation_counts_by_severity: Record<string, number>;
+  violation_counts_by_code: Record<string, number>;
+  pending_checks: PendingCheckItem[];
+  days: RosterDayEntry[];
+  daily_summary: DailyCoverageSummary[];
+  coverage_gaps: CoverageGapItem[];
+  violations: ViolationItem[];
+}
+
+export interface AssignmentChangeItem {
+  employee_id: number;
+  on_date: string;
+  previous_status: RosterDayStatus | null;
+  new_status: RosterDayStatus;
+  previous_is_weekly_off: boolean | null;
+  new_is_weekly_off: boolean;
+  previous_process_ids: number[];
+  new_process_ids: number[];
+}
+
+export interface RepairExamplePayload {
+  effective_from: string;
+  baseline_label: string;
+  baseline_note: string;
+  trigger_summary: string;
+  unchanged_count: number;
+  unchanged_past_count: number;
+  changed_assignments: AssignmentChangeItem[];
+  newly_created_gaps: Omit<
+    CoverageGapItem,
+    "eligible" | "replacement_candidates" | "cannot_cover_reasons"
+  >[];
+  original_roster: SolvedRosterPayload;
+  repaired_roster: SolvedRosterPayload;
+}
+
+export interface NonUsableScenarioPayload {
+  cp_sat_status: string;
+  solver_status: SolverStatus;
+  elapsed_seconds: number;
+  total_shortfall: number;
+  has_usable_solution: boolean;
+  can_publish: boolean;
+  reason: string;
+}
+
+export interface PrototypeDataset {
+  generated_at: string;
+  month: string;
+  month_start: string;
+  month_end: string;
+  default_week_start: string;
+  default_week_end: string;
+  master_data: {
+    pods: PodItem[];
+    employees: EmployeeItem[];
+    brands: BrandItem[];
+    processes: ProcessItem[];
+    holidays: HolidayItem[];
+    leaves: LeaveItem[];
+  };
+  primary_roster: SolvedRosterPayload;
+  repair_example: RepairExamplePayload;
+  simulation_scenarios: {
+    valid: SolvedRosterPayload;
+    partial_with_gaps: SolvedRosterPayload;
+    infeasible: NonUsableScenarioPayload;
+    timed_out: NonUsableScenarioPayload;
+  };
+}
