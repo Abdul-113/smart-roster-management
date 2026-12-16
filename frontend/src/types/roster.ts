@@ -533,3 +533,135 @@ export interface PublishRosterResponse {
   violation_counts_by_severity: Record<string, number>;
   override_history: OverrideHistoryItem[];
 }
+
+// ---------------------------------------------------------------------------
+// Setup master-data management types
+// ---------------------------------------------------------------------------
+
+export interface SetupShiftItem {
+  id: number;
+  name: string;
+  starts_at: string;
+  ends_at: string;
+  active: boolean;
+}
+
+export interface SetupPodItem {
+  id: number;
+  name: string;
+  lead_employee_id: number | null;
+  lead_employee_name: string | null;
+  active: boolean;
+  employee_count: number;
+  active_employee_count: number;
+  employee_ids: number[];
+  employee_names: string[];
+}
+
+export interface SetupEmployeeItem {
+  id: number;
+  employee_code: string;
+  pod_id: number;
+  pod_name: string;
+  name: string;
+  daily_capacity: number;
+  weekly_offs: number;
+  max_consecutive_days: number;
+  joined_on: string | null;
+  left_on: string | null;
+  active: boolean;
+}
+
+export interface SetupBrandProcessSummary {
+  id: number;
+  type: string;
+  operating_weekdays: number[];
+  closed_on_holidays: boolean;
+  load_units: number;
+  shift_id: number;
+  shift_name: string;
+  active: boolean;
+}
+
+export interface SetupBrandEmployeeSummary {
+  employee_id: number;
+  employee_name: string;
+  active: boolean;
+  roles: {
+    process_id: number;
+    process_type: string;
+    role: "primary" | "backup";
+    assignment_active: boolean;
+  }[];
+}
+
+export interface SetupBrandItem {
+  id: number;
+  name: string;
+  active: boolean;
+  referenced_by_rosters: boolean;
+  process_count: number;
+  processes: SetupBrandProcessSummary[];
+  assigned_employees: SetupBrandEmployeeSummary[];
+}
+
+export interface SetupProcessItem {
+  id: number;
+  brand_id: number;
+  brand_name: string;
+  shift_id: number;
+  shift_name: string;
+  type: string;
+  operating_weekdays: number[];
+  closed_on_holidays: boolean;
+  load_units: number;
+  active: boolean;
+  assignment_count: number;
+  coverage_rule_count: number;
+}
+
+export interface SetupAssignmentItem {
+  id: number;
+  employee_id: number;
+  employee_name: string;
+  employee_code: string;
+  pod_name: string;
+  brand_id: number | null;
+  brand_name: string;
+  process_id: number;
+  process_type: string;
+  role: "primary" | "backup";
+  priority: number;
+  effective_from: string | null;
+  effective_to: string | null;
+  active: boolean;
+}
+
+export type CoverageRuleType = "default" | "weekday" | "date";
+
+export interface SetupCoverageRuleItem {
+  id: number;
+  process_id: number;
+  brand_id: number | null;
+  brand_name: string;
+  process_type: string;
+  rule_type: CoverageRuleType;
+  weekday: number | null;
+  on_date: string | null;
+  min_staff: number;
+  effective_from: string | null;
+  effective_to: string | null;
+  active: boolean;
+}
+
+export interface SetupHolidayItem {
+  id: number;
+  on_date: string;
+  name: string;
+  used_in_snapshots: boolean;
+}
+
+export interface SetupWriteResult<T> {
+  item: T;
+  master_data_changed?: boolean;
+}

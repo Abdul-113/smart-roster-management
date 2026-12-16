@@ -15,6 +15,15 @@ import type {
   RosterDayEntry,
   RosterDetailResponse,
   RosterVersionSummary,
+  SetupAssignmentItem,
+  SetupBrandItem,
+  SetupCoverageRuleItem,
+  SetupEmployeeItem,
+  SetupHolidayItem,
+  SetupPodItem,
+  SetupProcessItem,
+  SetupShiftItem,
+  SetupWriteResult,
   ViolationItem,
   ViolationsResponse,
 } from "../types/roster";
@@ -85,6 +94,134 @@ export interface RosterDataClient {
     rosterId: number,
     expectedRevision: number,
   ): Promise<PublishRosterResponse>;
+  // Setup master-data CRUD APIs
+  listSetupShifts(): Promise<SetupShiftItem[]>;
+  listSetupPods(): Promise<SetupPodItem[]>;
+  createSetupPod(payload: {
+    name: string;
+    lead_employee_id: number | null;
+    employee_ids?: number[] | null;
+    active: boolean;
+  }): Promise<SetupWriteResult<SetupPodItem>>;
+  updateSetupPod(
+    podId: number,
+    payload: {
+      name: string;
+      lead_employee_id: number | null;
+      employee_ids?: number[] | null;
+      active: boolean;
+    },
+  ): Promise<SetupWriteResult<SetupPodItem>>;
+  listSetupEmployees(): Promise<SetupEmployeeItem[]>;
+  createSetupEmployee(payload: {
+    name: string;
+    employee_code?: string | null;
+    pod_id: number;
+    daily_capacity: number;
+    weekly_offs: number;
+    max_consecutive_days: number;
+    joined_on: string | null;
+    left_on: string | null;
+    active: boolean;
+  }): Promise<SetupWriteResult<SetupEmployeeItem>>;
+  updateSetupEmployee(
+    employeeId: number,
+    payload: {
+      name: string;
+      employee_code?: string | null;
+      pod_id: number;
+      daily_capacity: number;
+      weekly_offs: number;
+      max_consecutive_days: number;
+      joined_on: string | null;
+      left_on: string | null;
+      active: boolean;
+    },
+  ): Promise<SetupWriteResult<SetupEmployeeItem>>;
+  listSetupBrands(): Promise<SetupBrandItem[]>;
+  createSetupBrand(payload: { name: string; active: boolean }): Promise<SetupWriteResult<SetupBrandItem>>;
+  updateSetupBrand(
+    brandId: number,
+    payload: { name: string; active: boolean },
+  ): Promise<SetupWriteResult<SetupBrandItem>>;
+  deleteSetupBrand(brandId: number): Promise<void>;
+  listSetupProcesses(): Promise<SetupProcessItem[]>;
+  createSetupProcess(payload: {
+    brand_id: number;
+    shift_id: number;
+    type: string;
+    operating_weekdays: number[];
+    closed_on_holidays: boolean;
+    load_units: number;
+    active: boolean;
+  }): Promise<SetupWriteResult<SetupProcessItem>>;
+  updateSetupProcess(
+    processId: number,
+    payload: {
+      brand_id: number;
+      shift_id: number;
+      type: string;
+      operating_weekdays: number[];
+      closed_on_holidays: boolean;
+      load_units: number;
+      active: boolean;
+    },
+  ): Promise<SetupWriteResult<SetupProcessItem>>;
+  listSetupAssignments(): Promise<SetupAssignmentItem[]>;
+  createSetupAssignment(payload: {
+    employee_id: number;
+    process_id: number;
+    role: "primary" | "backup";
+    priority: number;
+    effective_from: string | null;
+    effective_to: string | null;
+    active: boolean;
+  }): Promise<SetupWriteResult<SetupAssignmentItem>>;
+  updateSetupAssignment(
+    assignmentId: number,
+    payload: {
+      employee_id: number;
+      process_id: number;
+      role: "primary" | "backup";
+      priority: number;
+      effective_from: string | null;
+      effective_to: string | null;
+      active: boolean;
+    },
+  ): Promise<SetupWriteResult<SetupAssignmentItem>>;
+  deactivateSetupAssignment(assignmentId: number): Promise<SetupWriteResult<SetupAssignmentItem>>;
+  listSetupCoverageRules(): Promise<SetupCoverageRuleItem[]>;
+  createSetupCoverageRule(payload: {
+    process_id: number;
+    rule_type: "default" | "weekday" | "date";
+    weekday: number | null;
+    on_date: string | null;
+    min_staff: number;
+    effective_from: string | null;
+    effective_to: string | null;
+    active: boolean;
+  }): Promise<SetupWriteResult<SetupCoverageRuleItem>>;
+  updateSetupCoverageRule(
+    ruleId: number,
+    payload: {
+      process_id: number;
+      rule_type: "default" | "weekday" | "date";
+      weekday: number | null;
+      on_date: string | null;
+      min_staff: number;
+      effective_from: string | null;
+      effective_to: string | null;
+      active: boolean;
+    },
+  ): Promise<SetupWriteResult<SetupCoverageRuleItem>>;
+  deleteSetupCoverageRule(ruleId: number): Promise<void>;
+  listSetupHolidays(): Promise<SetupHolidayItem[]>;
+  createSetupHoliday(payload: { on_date: string; name: string }): Promise<SetupWriteResult<SetupHolidayItem>>;
+  updateSetupHoliday(
+    holidayId: number,
+    payload: { on_date: string; name: string },
+  ): Promise<SetupWriteResult<SetupHolidayItem>>;
+  deleteSetupHoliday(holidayId: number): Promise<void>;
   loadRepairBaseline(): Promise<{
     repair_example: RepairExamplePayload;
     master_data: PrototypeDataset["master_data"];
@@ -183,6 +320,223 @@ export const rosterClient: RosterDataClient = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ expected_revision: expectedRevision }),
     });
+  },
+
+  async listSetupShifts(): Promise<SetupShiftItem[]> {
+    const data = await readApiJson<{ shifts: SetupShiftItem[] }>("/api/setup/shifts");
+    return data.shifts;
+  },
+
+  async listSetupPods(): Promise<SetupPodItem[]> {
+    const data = await readApiJson<{ pods: SetupPodItem[] }>("/api/setup/pods");
+    return data.pods;
+  },
+
+  async createSetupPod(payload) {
+    return readApiJson<SetupWriteResult<SetupPodItem>>("/api/setup/pods", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async updateSetupPod(podId, payload) {
+    return readApiJson<SetupWriteResult<SetupPodItem>>(`/api/setup/pods/${podId}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async listSetupEmployees(): Promise<SetupEmployeeItem[]> {
+    const data = await readApiJson<{ employees: SetupEmployeeItem[] }>("/api/setup/employees");
+    return data.employees;
+  },
+
+  async createSetupEmployee(payload) {
+    return readApiJson<SetupWriteResult<SetupEmployeeItem>>("/api/setup/employees", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async updateSetupEmployee(employeeId, payload) {
+    return readApiJson<SetupWriteResult<SetupEmployeeItem>>(
+      `/api/setup/employees/${employeeId}`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      },
+    );
+  },
+
+  async listSetupBrands(): Promise<SetupBrandItem[]> {
+    const data = await readApiJson<{ brands: SetupBrandItem[] }>("/api/setup/brands");
+    return data.brands;
+  },
+
+  async createSetupBrand(payload) {
+    return readApiJson<SetupWriteResult<SetupBrandItem>>("/api/setup/brands", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async updateSetupBrand(brandId, payload) {
+    return readApiJson<SetupWriteResult<SetupBrandItem>>(`/api/setup/brands/${brandId}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async deleteSetupBrand(brandId: number): Promise<void> {
+    const resp = await fetch(`/api/setup/brands/${brandId}`, { method: "DELETE" });
+    if (!resp.ok) {
+      let detail = `HTTP ${resp.status}`;
+      try {
+        const body = (await resp.json()) as { detail?: string };
+        if (body?.detail) detail = body.detail;
+      } catch {
+        // Ignore parse error.
+      }
+      throw new ApiError(resp.status, detail);
+    }
+  },
+
+  async listSetupProcesses(): Promise<SetupProcessItem[]> {
+    const data = await readApiJson<{ processes: SetupProcessItem[] }>("/api/setup/processes");
+    return data.processes;
+  },
+
+  async createSetupProcess(payload) {
+    return readApiJson<SetupWriteResult<SetupProcessItem>>("/api/setup/processes", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async updateSetupProcess(processId, payload) {
+    return readApiJson<SetupWriteResult<SetupProcessItem>>(
+      `/api/setup/processes/${processId}`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      },
+    );
+  },
+
+  async listSetupAssignments(): Promise<SetupAssignmentItem[]> {
+    const data = await readApiJson<{ assignments: SetupAssignmentItem[] }>(
+      "/api/setup/assignments",
+    );
+    return data.assignments;
+  },
+
+  async createSetupAssignment(payload) {
+    return readApiJson<SetupWriteResult<SetupAssignmentItem>>("/api/setup/assignments", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async updateSetupAssignment(assignmentId, payload) {
+    return readApiJson<SetupWriteResult<SetupAssignmentItem>>(
+      `/api/setup/assignments/${assignmentId}`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      },
+    );
+  },
+
+  async deactivateSetupAssignment(assignmentId) {
+    return readApiJson<SetupWriteResult<SetupAssignmentItem>>(
+      `/api/setup/assignments/${assignmentId}/deactivate`,
+      { method: "POST" },
+    );
+  },
+
+  async listSetupCoverageRules(): Promise<SetupCoverageRuleItem[]> {
+    const data = await readApiJson<{ coverage_rules: SetupCoverageRuleItem[] }>(
+      "/api/setup/coverage-rules",
+    );
+    return data.coverage_rules;
+  },
+
+  async createSetupCoverageRule(payload) {
+    return readApiJson<SetupWriteResult<SetupCoverageRuleItem>>("/api/setup/coverage-rules", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async updateSetupCoverageRule(ruleId, payload) {
+    return readApiJson<SetupWriteResult<SetupCoverageRuleItem>>(
+      `/api/setup/coverage-rules/${ruleId}`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      },
+    );
+  },
+
+  async deleteSetupCoverageRule(ruleId: number): Promise<void> {
+    const resp = await fetch(`/api/setup/coverage-rules/${ruleId}`, { method: "DELETE" });
+    if (!resp.ok) {
+      let detail = `HTTP ${resp.status}`;
+      try {
+        const body = (await resp.json()) as { detail?: string };
+        if (body?.detail) detail = body.detail;
+      } catch {
+        // Ignore parse error.
+      }
+      throw new ApiError(resp.status, detail);
+    }
+  },
+
+  async listSetupHolidays(): Promise<SetupHolidayItem[]> {
+    const data = await readApiJson<{ holidays: SetupHolidayItem[] }>("/api/setup/holidays");
+    return data.holidays;
+  },
+
+  async createSetupHoliday(payload) {
+    return readApiJson<SetupWriteResult<SetupHolidayItem>>("/api/setup/holidays", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async updateSetupHoliday(holidayId, payload) {
+    return readApiJson<SetupWriteResult<SetupHolidayItem>>(`/api/setup/holidays/${holidayId}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async deleteSetupHoliday(holidayId: number): Promise<void> {
+    const resp = await fetch(`/api/setup/holidays/${holidayId}`, { method: "DELETE" });
+    if (!resp.ok) {
+      let detail = `HTTP ${resp.status}`;
+      try {
+        const body = (await resp.json()) as { detail?: string };
+        if (body?.detail) detail = body.detail;
+      } catch {
+        // Ignore parse error.
+      }
+      throw new ApiError(resp.status, detail);
+    }
   },
 
   async loadRepairBaseline() {

@@ -64,6 +64,7 @@ from app.roster_service import (
     edit_roster_day,
     publish_roster,
 )
+from app.setup_routes import router as setup_router
 from app.snapshots import MissingInputSnapshotError, has_valid_input_snapshot
 from roster_core.rules import month_bounds, parse_operating_weekdays
 
@@ -163,6 +164,7 @@ async def lifespan(fastapi_app: FastAPI):
 
 
 app = FastAPI(title="Smart Roster Management API", version="0.3.0", lifespan=lifespan)
+app.include_router(setup_router)
 
 
 def _resolve_frontend_dist_dir() -> Path:

@@ -1,6 +1,6 @@
 import React from "react";
 
-export type ScreenId = "grid" | "conflicts" | "generate" | "repair";
+export type ScreenId = "grid" | "conflicts" | "generate" | "repair" | "setup";
 
 interface AppShellProps {
   activeScreen: ScreenId;
@@ -15,6 +15,7 @@ const NAV_ITEMS: { id: ScreenId; label: string }[] = [
   { id: "conflicts", label: "Conflict center" },
   { id: "generate", label: "Generate roster" },
   { id: "repair", label: "Repair preview" },
+  { id: "setup", label: "Setup" },
 ];
 
 export function AppShell({

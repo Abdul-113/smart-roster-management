@@ -9,6 +9,7 @@ import { ConflictCenterScreen } from "./components/ConflictCenterScreen";
 import { GenerateRosterScreen } from "./components/GenerateRosterScreen";
 import { RepairPreviewScreen } from "./components/RepairPreviewScreen";
 import { RosterGridScreen } from "./components/RosterGridScreen";
+import { SetupScreen } from "./components/SetupScreen";
 import type {
   PrototypeDataset,
   RosterVersionSummary,
@@ -25,6 +26,7 @@ export function App() {
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [activeScreen, setActiveScreen] = useState<ScreenId>("grid");
+  const [masterDataChanged, setMasterDataChanged] = useState<boolean>(false);
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const [focusDate, setFocusDate] = useState<string | null>(null);
 
@@ -126,10 +128,16 @@ export function App() {
   };
 
   const handleJobResultComplete = async (newRosterId: number) => {
+    setMasterDataChanged(false);
     await loadWorkspace(newRosterId, { silent: true });
   };
 
   const handleRefreshActive = async () => {
+    await loadWorkspace(selectedRosterId, { silent: true });
+  };
+
+  const handleMasterDataUpdated = async () => {
+    setMasterDataChanged(true);
     await loadWorkspace(selectedRosterId, { silent: true });
   };
 
@@ -181,6 +189,13 @@ export function App() {
           rosterVersions={rosterVersions}
           selectedRosterId={selectedRosterId}
           onRepairComplete={handleJobResultComplete}
+        />
+      )}
+      {activeScreen === "setup" && (
+        <SetupScreen
+          masterDataChanged={masterDataChanged}
+          onMasterDataChanged={handleMasterDataUpdated}
+          onNavigateGenerate={() => setActiveScreen("generate")}
         />
       )}
     </AppShell>
