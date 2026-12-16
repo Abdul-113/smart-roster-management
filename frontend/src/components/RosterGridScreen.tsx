@@ -26,8 +26,22 @@ import {
   formatDayHeaderParts,
   formatRangeLabel,
 } from "../utils/dateUtils";
+import {
+  filterGapsForView,
+  getBrandRosterScope,
+  getPodProcessIds,
+  getProcessEligibleEmployees,
+  indexProcessCoverage,
+  summarizeEmployeeMonth,
+  type RosterViewMode,
+} from "../utils/rosterViewUtils";
 import { CellDetailDrawer } from "./CellDetailDrawer";
 import { DaySummaryDrawer } from "./DaySummaryDrawer";
+import {
+  BrandRosterView,
+  EmployeeRosterView,
+  ProcessRosterView,
+} from "./RosterSubViews";
 
 interface RosterGridScreenProps {
   dataset: PrototypeDataset;
@@ -81,11 +95,61 @@ export function RosterGridScreen({
     return idx >= 0 ? idx : 0;
   }, [weekWindows, dataset.default_week_start]);
 
+  const [viewScope, setViewScope] = useState<RosterViewMode>("company");
   const [viewMode, setViewMode] = useState<"week" | "month">("week");
   const [weekIndex, setWeekIndex] = useState<number>(defaultWeekIndex);
   const [podFilter, setPodFilter] = useState<string>("all");
   const [brandFilter, setBrandFilter] = useState<string>("all");
   const [processFilter, setProcessFilter] = useState<string>("all");
+  const [selectedPodId, setSelectedPodId] = useState<number | null>(
+    () => master_data.pods[0]?.id ?? null,
+  );
+  const [selectedBrandId, setSelectedBrandId] = useState<number | null>(
+    () => master_data.brands[0]?.id ?? null,
+  );
+  const [selectedProcessId, setSelectedProcessId] = useState<number | null>(
+    () => master_data.processes[0]?.id ?? null,
+  );
+  const [selectedEmployeeId, setSelectedEmployeeId] = useState<number | null>(
+    () => master_data.employees[0]?.id ?? null,
+  );
+
+  // Ensure scope selections remain valid if switching roster versions
+  useEffect(() => {
+    if (
+      selectedPodId === null ||
+      !master_data.pods.some((p) => p.id === selectedPodId)
+    ) {
+      setSelectedPodId(master_data.pods[0]?.id ?? null);
+    }
+    if (
+      selectedBrandId === null ||
+      !master_data.brands.some((b) => b.id === selectedBrandId)
+    ) {
+      setSelectedBrandId(master_data.brands[0]?.id ?? null);
+    }
+    if (
+      selectedProcessId === null ||
+      !master_data.processes.some((p) => p.id === selectedProcessId)
+    ) {
+      setSelectedProcessId(master_data.processes[0]?.id ?? null);
+    }
+    if (
+      selectedEmployeeId === null ||
+      !master_data.employees.some((e) => e.id === selectedEmployeeId)
+    ) {
+      setSelectedEmployeeId(master_data.employees[0]?.id ?? null);
+    }
+  }, [
+    master_data.pods,
+    master_data.brands,
+    master_data.processes,
+    master_data.employees,
+    selectedPodId,
+    selectedBrandId,
+    selectedProcessId,
+    selectedEmployeeId,
+  ]);
 
   const [selectedCell, setSelectedCell] = useState<{
     employee: EmployeeItem;
@@ -120,6 +184,17 @@ export function RosterGridScreen({
     }
     return map;
   }, [master_data.employees]);
+  const processesById = useMemo(() => {
+    const map = new Map<number, (typeof master_data.processes)[number]>();
+    for (const proc of master_data.processes) {
+      map.set(proc.id, proc);
+    }
+    return map;
+  }, [master_data.processes]);
+  const procCovMap = useMemo(
+    () => indexProcessCoverage(primary_roster.process_coverage),
+    [primary_roster.process_coverage],
+  );
 
   const allMonthDates = useMemo(
     () => enumerateDates(dataset.month_start, dataset.month_end),
@@ -164,6 +239,10 @@ export function RosterGridScreen({
   }, [master_data.processes, brandFilter]);
 
   const filteredEmployees = useMemo(() => {
+    if (viewScope === "pod") {
+      if (selectedPodId === null) return master_data.employees;
+      return master_data.employees.filter((emp) => emp.pod_id === selectedPodId);
+    }
     return master_data.employees.filter((emp) => {
       if (podFilter !== "all" && emp.pod_id !== Number(podFilter)) {
         return false;
@@ -178,7 +257,81 @@ export function RosterGridScreen({
       }
       return true;
     });
-  }, [master_data.employees, podFilter, brandFilter, processFilter, employeeScopeIndex]);
+  }, [
+    viewScope,
+    selectedPodId,
+    master_data.employees,
+    podFilter,
+    brandFilter,
+    processFilter,
+    employeeScopeIndex,
+  ]);
+
+  const activePod = useMemo(
+    () => master_data.pods.find((p) => p.id === selectedPodId) ?? null,
+    [master_data.pods, selectedPodId],
+  );
+  const activePodLead = useMemo(
+    () =>
+      activePod?.lead_employee_id != null
+        ? employeesById.get(activePod.lead_employee_id) ?? null
+        : null,
+    [activePod, employeesById],
+  );
+  const podProcessIds = useMemo(() => {
+    const targetPod =
+      viewScope === "pod"
+        ? selectedPodId
+        : podFilter !== "all"
+          ? Number(podFilter)
+          : null;
+    if (targetPod === null) return new Set<number>();
+    return getPodProcessIds(targetPod, dataset);
+  }, [viewScope, selectedPodId, podFilter, dataset]);
+
+  const activeBrand = useMemo(
+    () => master_data.brands.find((b) => b.id === selectedBrandId) ?? null,
+    [master_data.brands, selectedBrandId],
+  );
+  const brandScope = useMemo(
+    () =>
+      activeBrand
+        ? getBrandRosterScope(activeBrand.id, dataset)
+        : { processes: [], assignedEmployees: [] },
+    [activeBrand, dataset],
+  );
+
+  const processViewProcesses = useMemo(() => {
+    if (selectedBrandId === null) return master_data.processes;
+    return master_data.processes.filter((p) => p.brand_id === selectedBrandId);
+  }, [master_data.processes, selectedBrandId]);
+
+  const activeProcess = useMemo(
+    () =>
+      processViewProcesses.find((p) => p.id === selectedProcessId) ??
+      processViewProcesses[0] ??
+      null,
+    [processViewProcesses, selectedProcessId],
+  );
+  const processEligibleEmployees = useMemo(
+    () =>
+      activeProcess ? getProcessEligibleEmployees(activeProcess.id, dataset) : [],
+    [activeProcess, dataset],
+  );
+
+  const activeEmployee = useMemo(
+    () => master_data.employees.find((e) => e.id === selectedEmployeeId) ?? null,
+    [master_data.employees, selectedEmployeeId],
+  );
+  const activeEmployeeSummary = useMemo(
+    () =>
+      activeEmployee ? summarizeEmployeeMonth(activeEmployee.id, dataset) : null,
+    [activeEmployee, dataset],
+  );
+  const activeEmployeeProcessSet = useMemo(
+    () => new Set<number>(activeEmployeeSummary?.assignedProcessIds ?? []),
+    [activeEmployeeSummary],
+  );
 
   const hasActiveFilters =
     podFilter !== "all" || brandFilter !== "all" || processFilter !== "all";
@@ -203,10 +356,17 @@ export function RosterGridScreen({
 
   const getFilteredGapsForDate = (summary: DailyCoverageSummary | undefined) => {
     if (!summary) return [];
-    return summary.gaps.filter((g) => {
-      if (brandFilter !== "all" && g.brand_id !== Number(brandFilter)) return false;
-      if (processFilter !== "all" && g.process_id !== Number(processFilter)) return false;
-      return true;
+    return filterGapsForView(summary.gaps, {
+      viewScope,
+      podFilter,
+      brandFilter,
+      processFilter,
+      selectedPodId,
+      selectedBrandId,
+      selectedProcessId: activeProcess?.id ?? null,
+      selectedEmployeeId,
+      podProcessIds,
+      employeeProcessIds: activeEmployeeProcessSet,
     });
   };
 
@@ -216,9 +376,20 @@ export function RosterGridScreen({
       header: () => "Employee",
       cell: (info) => {
         const emp = info.row.original;
+        const isPodLead =
+          viewScope === "pod" && activePod?.lead_employee_id === emp.id;
         return (
           <div className="min-w-0 leading-tight">
-            <div className="truncate text-[13px] font-medium text-[#1C1C1A]">{emp.name}</div>
+            <div className="flex items-center gap-1.5">
+              <span className="truncate text-[13px] font-medium text-[#1C1C1A]">
+                {emp.name}
+              </span>
+              {isPodLead && (
+                <span className="shrink-0 rounded-[4px] border border-[#1F5C4D] bg-[#FFFFFF] px-1 text-[11px] font-medium text-[#1F5C4D]">
+                  Lead
+                </span>
+              )}
+            </div>
             <div className="truncate text-[12px] text-[#5C5C57]">{emp.pod_name}</div>
           </div>
         );
@@ -357,6 +528,8 @@ export function RosterGridScreen({
     brandFilter,
     processFilter,
     viewMode,
+    viewScope,
+    activePod,
     onSelectDate,
   ]);
 
@@ -474,6 +647,35 @@ export function RosterGridScreen({
           <div
             className="flex rounded-[6px] border border-[#E4E4E0] bg-[#F7F7F5] p-[2px]"
             role="group"
+            aria-label="Roster view scope"
+          >
+            {(
+              [
+                { id: "company", label: "Company" },
+                { id: "pod", label: "Pod" },
+                { id: "brand", label: "Brand" },
+                { id: "process", label: "Process" },
+                { id: "employee", label: "Employee" },
+              ] as { id: RosterViewMode; label: string }[]
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setViewScope(opt.id)}
+                className={`rounded-[4px] px-2 py-0.5 text-[12px] ${
+                  viewScope === opt.id
+                    ? "bg-[#FFFFFF] font-medium text-[#1F5C4D]"
+                    : "text-[#5C5C57] hover:text-[#1C1C1A]"
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          <div
+            className="flex rounded-[6px] border border-[#E4E4E0] bg-[#F7F7F5] p-[2px]"
+            role="group"
             aria-label="View mode"
           >
             <button
@@ -502,67 +704,249 @@ export function RosterGridScreen({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <select
-            aria-label="Filter by pod"
-            value={podFilter}
-            onChange={(e) => setPodFilter(e.target.value)}
-            className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] px-2 py-0.5 text-[12px] text-[#1C1C1A]"
-          >
-            <option value="all">All pods</option>
-            {master_data.pods.map((pod) => (
-              <option key={pod.id} value={pod.id}>
-                {pod.name}
-              </option>
-            ))}
-          </select>
+          {viewScope === "company" && (
+            <>
+              <select
+                aria-label="Filter by pod"
+                value={podFilter}
+                onChange={(e) => setPodFilter(e.target.value)}
+                className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] px-2 py-0.5 text-[12px] text-[#1C1C1A]"
+              >
+                <option value="all">All pods</option>
+                {master_data.pods.map((pod) => (
+                  <option key={pod.id} value={pod.id}>
+                    {pod.name}
+                  </option>
+                ))}
+              </select>
 
-          <select
-            aria-label="Filter by brand"
-            value={brandFilter}
-            onChange={(e) => handleBrandChange(e.target.value)}
-            className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] px-2 py-0.5 text-[12px] text-[#1C1C1A]"
-          >
-            <option value="all">All brands</option>
-            {master_data.brands.map((brand) => (
-              <option key={brand.id} value={brand.id}>
-                {brand.name}
-              </option>
-            ))}
-          </select>
+              <select
+                aria-label="Filter by brand"
+                value={brandFilter}
+                onChange={(e) => handleBrandChange(e.target.value)}
+                className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] px-2 py-0.5 text-[12px] text-[#1C1C1A]"
+              >
+                <option value="all">All brands</option>
+                {master_data.brands.map((brand) => (
+                  <option key={brand.id} value={brand.id}>
+                    {brand.name}
+                  </option>
+                ))}
+              </select>
 
-          <select
-            aria-label="Filter by process"
-            value={processFilter}
-            onChange={(e) => setProcessFilter(e.target.value)}
-            className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] px-2 py-0.5 text-[12px] text-[#1C1C1A]"
-          >
-            <option value="all">All processes</option>
-            {availableProcesses.map((proc) => (
-              <option key={proc.id} value={proc.id}>
-                {proc.brand_name} · {proc.type}
-              </option>
-            ))}
-          </select>
+              <select
+                aria-label="Filter by process"
+                value={processFilter}
+                onChange={(e) => setProcessFilter(e.target.value)}
+                className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] px-2 py-0.5 text-[12px] text-[#1C1C1A]"
+              >
+                <option value="all">All processes</option>
+                {availableProcesses.map((proc) => (
+                  <option key={proc.id} value={proc.id}>
+                    {proc.brand_name} · {proc.type}
+                  </option>
+                ))}
+              </select>
 
-          {hasActiveFilters && (
-            <button
-              type="button"
-              onClick={resetFilters}
-              className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] px-2 py-0.5 text-[12px] text-[#1F5C4D] hover:bg-[#F7F7F5]"
-            >
-              Reset
-            </button>
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  onClick={resetFilters}
+                  className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] px-2 py-0.5 text-[12px] text-[#1F5C4D] hover:bg-[#F7F7F5]"
+                >
+                  Reset
+                </button>
+              )}
+
+              <span className="text-[12px] text-[#5C5C57] tabular-nums">
+                Showing {filteredEmployees.length} of {master_data.employees.length}
+              </span>
+            </>
           )}
 
-          <span className="text-[12px] text-[#5C5C57] tabular-nums">
-            Showing {filteredEmployees.length} of {master_data.employees.length}
-          </span>
+          {viewScope === "pod" && (
+            <select
+              aria-label="Select pod"
+              value={selectedPodId ?? ""}
+              onChange={(e) => setSelectedPodId(Number(e.target.value))}
+              className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] px-2 py-0.5 text-[12px] font-medium text-[#1C1C1A]"
+            >
+              {master_data.pods.map((pod) => (
+                <option key={pod.id} value={pod.id}>
+                  {pod.name}
+                </option>
+              ))}
+            </select>
+          )}
+
+          {viewScope === "brand" && (
+            <select
+              aria-label="Select brand"
+              value={selectedBrandId ?? ""}
+              onChange={(e) => setSelectedBrandId(Number(e.target.value))}
+              className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] px-2 py-0.5 text-[12px] font-medium text-[#1C1C1A]"
+            >
+              {master_data.brands.map((brand) => (
+                <option key={brand.id} value={brand.id}>
+                  {brand.name}
+                </option>
+              ))}
+            </select>
+          )}
+
+          {viewScope === "process" && (
+            <>
+              <select
+                aria-label="Select process brand"
+                value={selectedBrandId ?? ""}
+                onChange={(e) => {
+                  const bid = Number(e.target.value);
+                  setSelectedBrandId(bid);
+                  const firstProc = master_data.processes.find(
+                    (p) => p.brand_id === bid,
+                  );
+                  if (firstProc) setSelectedProcessId(firstProc.id);
+                }}
+                className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] px-2 py-0.5 text-[12px] font-medium text-[#1C1C1A]"
+              >
+                {master_data.brands.map((brand) => (
+                  <option key={brand.id} value={brand.id}>
+                    {brand.name}
+                  </option>
+                ))}
+              </select>
+              <select
+                aria-label="Select process"
+                value={activeProcess?.id ?? ""}
+                onChange={(e) => setSelectedProcessId(Number(e.target.value))}
+                className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] px-2 py-0.5 text-[12px] font-medium text-[#1C1C1A]"
+              >
+                {processViewProcesses.map((proc) => (
+                  <option key={proc.id} value={proc.id}>
+                    {proc.type} ({proc.load_units}u)
+                  </option>
+                ))}
+              </select>
+            </>
+          )}
+
+          {viewScope === "employee" && (
+            <select
+              aria-label="Select employee"
+              value={selectedEmployeeId ?? ""}
+              onChange={(e) => setSelectedEmployeeId(Number(e.target.value))}
+              className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] px-2 py-0.5 text-[12px] font-medium text-[#1C1C1A]"
+            >
+              {master_data.employees.map((emp) => (
+                <option key={emp.id} value={emp.id}>
+                  {emp.name} ({emp.pod_name})
+                </option>
+              ))}
+            </select>
+          )}
         </div>
       </div>
 
-      {/* Scrollable TanStack Table Container */}
-      <div className="flex-1 overflow-hidden p-2">
-        <div className="h-full w-full overflow-auto rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF]">
+      {/* Pod summary strip when in Pod view */}
+      {viewScope === "pod" && activePod && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4E4E0] bg-[#FFFFFF] px-4 py-1.5 text-[12px]">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="font-semibold text-[#1C1C1A]">{activePod.name}</span>
+            <span className="text-[#5C5C57]">
+              Pod lead:{" "}
+              <strong className="font-medium text-[#1C1C1A]">
+                {activePodLead?.name ?? "Unassigned"}
+              </strong>
+            </span>
+            <span className="text-[#5C5C57] tabular-nums">
+              {filteredEmployees.length} employee{filteredEmployees.length === 1 ? "" : "s"}
+            </span>
+          </div>
+          {(() => {
+            const podGaps = primary_roster.coverage_gaps.filter((g) =>
+              podProcessIds.has(g.process_id),
+            );
+            return podGaps.length > 0 ? (
+              <button
+                type="button"
+                onClick={onNavigateConflicts}
+                className="rounded-[4px] border border-[#FECDCA] bg-[#FEF3F2] px-2 py-0.5 font-medium text-[#B42318] tabular-nums"
+              >
+                {podGaps.length} coverage gap{podGaps.length === 1 ? "" : "s"} in pod
+              </button>
+            ) : (
+              <span className="rounded-[4px] border border-[#1F5C4D] bg-[#FFFFFF] px-2 py-0.5 font-medium text-[#1F5C4D]">
+                All pod processes covered
+              </span>
+            );
+          })()}
+        </div>
+      )}
+
+      {/* View Content */}
+      {viewScope === "brand" ? (
+        <div className="flex-1 overflow-hidden">
+          <BrandRosterView
+            brand={activeBrand}
+            processes={brandScope.processes}
+            assignedEmployees={brandScope.assignedEmployees}
+            visibleDates={visibleDates}
+            viewMode={viewMode}
+            daysByKey={daysByKey}
+            dailySummaryByDate={dailySummaryByDate}
+            procCovMap={procCovMap}
+            gaps={primary_roster.coverage_gaps}
+            employeesById={employeesById}
+            selectedDate={selectedDate}
+            onSelectDate={onSelectDate}
+            onSelectCell={(employee, dayEntry) => {
+              onSelectDate(null);
+              setSelectedCell({ employee, dayEntry });
+            }}
+            dataset={dataset}
+          />
+        </div>
+      ) : viewScope === "process" ? (
+        <div className="flex-1 overflow-hidden">
+          <ProcessRosterView
+            process={activeProcess}
+            eligibleEmployees={processEligibleEmployees}
+            visibleDates={visibleDates}
+            viewMode={viewMode}
+            daysByKey={daysByKey}
+            dailySummaryByDate={dailySummaryByDate}
+            procCovMap={procCovMap}
+            gaps={primary_roster.coverage_gaps}
+            selectedDate={selectedDate}
+            onSelectDate={onSelectDate}
+            onSelectCell={(employee, dayEntry) => {
+              onSelectDate(null);
+              setSelectedCell({ employee, dayEntry });
+            }}
+            dataset={dataset}
+          />
+        </div>
+      ) : viewScope === "employee" ? (
+        <div className="flex-1 overflow-hidden">
+          <EmployeeRosterView
+            employee={activeEmployee}
+            summary={activeEmployeeSummary}
+            dates={allMonthDates}
+            daysByKey={daysByKey}
+            dailySummaryByDate={dailySummaryByDate}
+            violationsByEmpDate={violationsByEmpDate}
+            processesById={processesById}
+            onSelectCell={(employee, dayEntry) => {
+              onSelectDate(null);
+              setSelectedCell({ employee, dayEntry });
+            }}
+            dataset={dataset}
+          />
+        </div>
+      ) : (
+        /* Scrollable Company / Pod TanStack Table Container */
+        <div className="flex-1 overflow-hidden p-2">
+          <div className="h-full w-full overflow-auto rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF]">
           {filteredEmployees.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center gap-2 p-8 text-center">
               <div className="text-[14px] font-medium text-[#1C1C1A]">
@@ -727,8 +1111,9 @@ export function RosterGridScreen({
               </tbody>
             </table>
           )}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Drawers (shadow only on drawers) */}
       {selectedCell && (

@@ -132,7 +132,15 @@ def test_read_endpoints_snapshot_recomputation_and_backfill(
             assert detail_resp.status_code == 200
             detail = detail_resp.json()
             assert len(detail["master_data"]["brands"]) == 25
+            assert len(detail["master_data"]["assignments"]) > 0
             assert len(detail["roster"]["coverage_gaps"]) == 2
+            proc_cov = detail["roster"]["process_coverage"]
+            assert len(proc_cov) > 0
+            gap_cov = [c for c in proc_cov if c["is_required"] and c["shortfall"] > 0]
+            assert len(gap_cov) == 2
+            for entry in gap_cov:
+                assert entry["required"] > entry["actual"]
+                assert isinstance(entry["unavailable_employees"], list)
 
             viol_resp = client.get(f"/api/rosters/{persisted.roster_id}/violations")
             assert viol_resp.status_code == 200

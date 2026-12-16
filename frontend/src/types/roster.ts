@@ -64,6 +64,38 @@ export interface LeaveItem {
   status: "pending" | "approved" | "rejected" | "cancelled";
 }
 
+export interface SnapshotAssignmentItem {
+  id: number;
+  employee_id: number;
+  process_id: number;
+  role: "primary" | "backup";
+  priority: number;
+  effective_from: string | null;
+  effective_to: string | null;
+  active: boolean;
+}
+
+export interface UnavailableEmployeeInfo {
+  employee_id: number;
+  employee_name: string;
+  role: "primary" | "backup";
+  reason: string;
+}
+
+export interface ProcessCoverageEntry {
+  process_id: number;
+  brand_id: number;
+  on_date: string;
+  is_required: boolean;
+  closed_reason: string | null;
+  required: number;
+  actual: number;
+  shortfall: number;
+  eligible_employee_ids: number[];
+  assigned_employee_ids: number[];
+  unavailable_employees: UnavailableEmployeeInfo[];
+}
+
 export interface DutyAllocation {
   process_id: number;
   brand_id: number;
@@ -201,6 +233,7 @@ export interface SolvedRosterPayload {
   pending_checks: PendingCheckItem[];
   days: RosterDayEntry[];
   daily_summary: DailyCoverageSummary[];
+  process_coverage?: ProcessCoverageEntry[];
   coverage_gaps: CoverageGapItem[];
   violations: ViolationItem[];
   override_history?: OverrideHistoryItem[];
@@ -257,6 +290,7 @@ export interface PrototypeDataset {
     processes: ProcessItem[];
     holidays: HolidayItem[];
     leaves: LeaveItem[];
+    assignments?: SnapshotAssignmentItem[];
   };
   primary_roster: SolvedRosterPayload;
   repair_example: RepairExamplePayload;
@@ -338,6 +372,7 @@ export interface RosterDetailResponse {
     processes: ProcessItem[];
     holidays: HolidayItem[];
     leaves: LeaveItem[];
+    assignments?: SnapshotAssignmentItem[];
   };
   roster: SolvedRosterPayload;
 }

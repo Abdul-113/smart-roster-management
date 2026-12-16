@@ -577,7 +577,7 @@ export function buildDatasetFromLiveRoster(
   const defaultWeekStart = detail.month === "2027-01" ? "2027-01-18" : detail.month_start;
   const defaultWeekEnd = detail.month === "2027-01" ? "2027-01-24" : detail.month_end;
 
-  const mergedRoster = {
+    const mergedRoster = {
     ...detail.roster,
     solver_status: violations.solver_status,
     can_publish: violations.can_publish,
@@ -587,6 +587,7 @@ export function buildDatasetFromLiveRoster(
     violation_counts_by_severity: violations.violation_counts_by_severity,
     violation_counts_by_code: violations.violation_counts_by_code,
     pending_checks: violations.pending_checks,
+    process_coverage: detail.roster.process_coverage ?? [],
     coverage_gaps: violations.coverage_gaps,
     violations: violations.violations,
     override_history: violations.override_history,
@@ -619,6 +620,7 @@ export function buildDatasetFromLiveRoster(
       processes: meta.processes.length > 0 ? meta.processes : detail.master_data.processes,
       holidays: detail.master_data.holidays,
       leaves: detail.master_data.leaves,
+      assignments: detail.master_data.assignments ?? [],
     },
     primary_roster: mergedRoster,
     repair_example: fallbackRepair,

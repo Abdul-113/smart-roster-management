@@ -551,6 +551,19 @@ def serialize_snapshot_master_data(roster_input: RosterInput) -> dict[str, Any]:
             }
             for lr in roster_input.leave_requests
         ],
+        "assignments": [
+            {
+                "id": a.id,
+                "employee_id": a.employee_id,
+                "process_id": a.process_id,
+                "role": a.role.value,
+                "priority": a.priority,
+                "effective_from": a.effective_from.isoformat() if a.effective_from else None,
+                "effective_to": a.effective_to.isoformat() if a.effective_to else None,
+                "active": a.active,
+            }
+            for a in roster_input.assignments
+        ],
     }
 
 
@@ -625,6 +638,94 @@ def build_roster_detail_payload(roster_row: RosterModel) -> dict[str, Any]:
         roster_input.coverage_rules,
         holiday_dates,
     )
+
+    process_coverage: list[dict[str, Any]] = []
+    for proc in roster_input.processes:
+        brand = brand_by_id.get(proc.brand_id)
+        for day in all_days:
+            req_count = demand.get((proc.id, day), 0)
+            is_req = (proc.id, day) in demand and req_count > 0
+            if not proc.active or (brand is not None and not brand.active):
+                closed_reason = "Inactive"
+            elif day.weekday() not in proc.operating_weekdays:
+                closed_reason = "Off calendar"
+            elif proc.closed_on_holidays and day in holiday_dates:
+                closed_reason = "Holiday"
+            elif not is_req:
+                closed_reason = "Zero demand"
+            else:
+                closed_reason = None
+
+            actual_count = val.recomputed_coverage.get((proc.id, day), 0)
+            elig_list = eligible_assignments(
+                proc.id, day, roster_input.assignments, emp_by_id
+            )
+            elig_unique_ids = list(dict.fromkeys(a.employee_id for a in elig_list))
+            role_for_day: dict[int, str] = {}
+            for a in elig_list:
+                if a.employee_id not in role_for_day or a.role == AssignmentRole.PRIMARY:
+                    role_for_day[a.employee_id] = a.role.value
+
+            assigned_emp_ids: list[int] = []
+            unavailable_employees: list[dict[str, Any]] = []
+            for eid in elig_unique_ids:
+                rd = plan.days.get((eid, day))
+                emp = emp_by_id[eid]
+                if (
+                    rd is not None
+                    and rd.status == RosterDayStatus.WORKING
+                    and any(d.process_id == proc.id for d in rd.duties)
+                ):
+                    assigned_emp_ids.append(eid)
+                    continue
+
+                if not is_req:
+                    continue
+
+                approved_lv = get_approved_leave(eid, day, roster_input.leave_requests)
+                if approved_lv is not None:
+                    unavail_reason = f"On approved {approved_lv.type.value} leave"
+                elif rd is not None and rd.status == RosterDayStatus.HOLIDAY:
+                    unavail_reason = "Public holiday"
+                elif rd is not None and rd.is_weekly_off:
+                    unavail_reason = "Scheduled weekly off"
+                elif rd is not None and rd.status == RosterDayStatus.COMP_OFF:
+                    unavail_reason = "Comp off"
+                elif rd is not None and rd.status == RosterDayStatus.INACTIVE:
+                    unavail_reason = "Inactive"
+                else:
+                    curr_load = val.recomputed_daily_loads.get((eid, day), 0)
+                    cap = employee_daily_capacity(emp, roster_input.config)
+                    if cap - curr_load < proc.load_units:
+                        unavail_reason = f"At capacity ({curr_load}/{cap}u)"
+                    else:
+                        unavail_reason = "Not scheduled on process"
+
+                if unavail_reason != "Not scheduled on process":
+                    unavailable_employees.append(
+                        {
+                            "employee_id": eid,
+                            "employee_name": emp.name,
+                            "role": role_for_day.get(eid, "backup"),
+                            "reason": unavail_reason,
+                        }
+                    )
+
+            process_coverage.append(
+                {
+                    "process_id": proc.id,
+                    "brand_id": proc.brand_id,
+                    "on_date": day.isoformat(),
+                    "is_required": is_req,
+                    "closed_reason": closed_reason,
+                    "required": req_count,
+                    "actual": actual_count,
+                    "shortfall": max(0, req_count - actual_count) if is_req else 0,
+                    "eligible_employee_ids": elig_unique_ids,
+                    "assigned_employee_ids": assigned_emp_ids,
+                    "unavailable_employees": unavailable_employees,
+                }
+            )
 
     daily_summary: list[dict[str, Any]] = []
     for day in all_days:
@@ -708,6 +809,7 @@ def build_roster_detail_payload(roster_row: RosterModel) -> dict[str, Any]:
             "pending_checks": val_bundle["pending_checks"],
             "days": days_payload,
             "daily_summary": daily_summary,
+            "process_coverage": process_coverage,
             "coverage_gaps": val_bundle["coverage_gaps"],
             "violations": val_bundle["violations"],
             "override_history": val_bundle["override_history"],
