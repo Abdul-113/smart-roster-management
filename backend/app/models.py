@@ -305,6 +305,8 @@ class RosterModel(Base):
     )
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="draft")
     solver_status: Mapped[str] = mapped_column(String(30), nullable=False, default="MANUAL")
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     input_snapshot: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
 
     parent: Mapped[RosterModel | None] = relationship(remote_side=[id])
@@ -312,6 +314,9 @@ class RosterModel(Base):
         back_populates="roster", cascade="all, delete-orphan"
     )
     violations: Mapped[list[ViolationModel]] = relationship(
+        back_populates="roster", cascade="all, delete-orphan"
+    )
+    violation_overrides: Mapped[list[ViolationOverrideModel]] = relationship(
         back_populates="roster", cascade="all, delete-orphan"
     )
 
@@ -447,3 +452,25 @@ class GenerationJobModel(Base):
     result_roster: Mapped[RosterModel | None] = relationship(foreign_keys=[result_roster_id])
     source_roster: Mapped[RosterModel | None] = relationship(foreign_keys=[source_roster_id])
     leave_request: Mapped[LeaveRequestModel | None] = relationship(foreign_keys=[leave_request_id])
+
+
+class ViolationOverrideModel(Base):
+    """Append-only manager override audit log keyed by (roster_id, violation_key)."""
+
+    __tablename__ = "violation_overrides"
+    __table_args__ = (
+        Index("ix_violation_overrides_roster_key", "roster_id", "violation_key"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    roster_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("rosters.id", ondelete="CASCADE"), nullable=False
+    )
+    violation_key: Mapped[str] = mapped_column(String(255), nullable=False)
+    code: Mapped[str] = mapped_column(String(60), nullable=False)
+    on_date: Mapped[date] = mapped_column(Date, nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    override_by: Mapped[str] = mapped_column(String(120), nullable=False)
+    override_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    roster: Mapped[RosterModel] = relationship(back_populates="violation_overrides")

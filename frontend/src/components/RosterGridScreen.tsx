@@ -14,6 +14,7 @@ import type {
   DailyCoverageSummary,
   DutyAllocation,
   EmployeeItem,
+  PatchRosterDayResponse,
   PrototypeDataset,
   RosterDayEntry,
   RosterVersionSummary,
@@ -36,7 +37,10 @@ interface RosterGridScreenProps {
   onNavigateConflicts?: () => void;
   rosterVersions?: RosterVersionSummary[];
   selectedRosterId?: number | null;
+  selectedRevision?: number;
+  selectedRosterStatus?: string;
   onSelectRoster?: (rosterId: number) => void;
+  onRefreshActiveRoster?: () => Promise<void>;
 }
 
 const OFF_STATUS_LABEL: Record<RosterDayEntry["status"], string> = {
@@ -58,7 +62,10 @@ export function RosterGridScreen({
   onNavigateConflicts,
   rosterVersions = [],
   selectedRosterId = null,
+  selectedRevision = 0,
+  selectedRosterStatus = "draft",
   onSelectRoster,
+  onRefreshActiveRoster,
 }: RosterGridScreenProps) {
   const { master_data, primary_roster } = dataset;
 
@@ -726,6 +733,9 @@ export function RosterGridScreen({
       {/* Drawers (shadow only on drawers) */}
       {selectedCell && (
         <CellDetailDrawer
+          rosterId={selectedRosterId}
+          revision={selectedRevision}
+          rosterStatus={selectedRosterStatus}
           employee={selectedCell.employee}
           dayEntry={selectedCell.dayEntry}
           violations={
@@ -733,7 +743,21 @@ export function RosterGridScreen({
               `${selectedCell.employee.id}|${selectedCell.dayEntry.on_date}`,
             ) ?? []
           }
+          allProcesses={master_data.processes}
           onClose={() => setSelectedCell(null)}
+          onCellSaved={async (resp: PatchRosterDayResponse) => {
+            setSelectedCell((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    dayEntry: resp.day,
+                  }
+                : null,
+            );
+            if (onRefreshActiveRoster) {
+              await onRefreshActiveRoster();
+            }
+          }}
         />
       )}
 

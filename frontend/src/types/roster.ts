@@ -104,7 +104,27 @@ export interface CannotCoverReason {
   reason: string;
 }
 
+export interface ActiveOverrideInfo {
+  id: number;
+  reason: string;
+  override_by: string;
+  override_at: string;
+}
+
+export interface OverrideHistoryItem {
+  id: number;
+  violation_key: string;
+  code: string;
+  on_date: string;
+  reason: string;
+  override_by: string;
+  override_at: string;
+  is_latest_for_key: boolean;
+  active: boolean;
+}
+
 export interface CoverageGapItem {
+  violation_key?: string;
   brand_id: number;
   brand_name: string;
   process_id: number;
@@ -115,6 +135,8 @@ export interface CoverageGapItem {
   actual: number;
   shortfall: number;
   reason: string;
+  is_overridden?: boolean;
+  override?: ActiveOverrideInfo | null;
   replacement_candidates: ReplacementCandidate[];
   cannot_cover_reasons: CannotCoverReason[];
 }
@@ -147,6 +169,9 @@ export interface ViolationItem {
   employee_names: string[];
   message: string;
   involves_lock: boolean;
+  overridable?: boolean;
+  is_overridden?: boolean;
+  override?: ActiveOverrideInfo | null;
   eligible_count: number | null;
   details: Record<string, unknown>;
   replacement_candidates: ReplacementCandidate[];
@@ -169,6 +194,8 @@ export interface SolvedRosterPayload {
   total_shortfall: number;
   has_usable_solution: boolean;
   can_publish: boolean;
+  hard_violations_count?: number;
+  unacknowledged_breaches_count?: number;
   violation_counts_by_severity: Record<string, number>;
   violation_counts_by_code: Record<string, number>;
   pending_checks: PendingCheckItem[];
@@ -176,6 +203,7 @@ export interface SolvedRosterPayload {
   daily_summary: DailyCoverageSummary[];
   coverage_gaps: CoverageGapItem[];
   violations: ViolationItem[];
+  override_history?: OverrideHistoryItem[];
 }
 
 export interface AssignmentChangeItem {
@@ -248,6 +276,8 @@ export interface RosterVersionSummary {
   version: number;
   parent_id: number | null;
   status: string;
+  revision?: number;
+  published_at?: string | null;
   solver_status: SolverStatus;
   has_input_snapshot: boolean;
   day_count: number;
@@ -275,14 +305,19 @@ export interface ViolationsResponse {
   month: string;
   version: number;
   status: string;
+  revision?: number;
+  published_at?: string | null;
   solver_status: SolverStatus;
   can_publish: boolean;
+  hard_violations_count?: number;
+  unacknowledged_breaches_count?: number;
   total_shortfall: number;
   violation_counts_by_severity: Record<string, number>;
   violation_counts_by_code: Record<string, number>;
   pending_checks: PendingCheckItem[];
   coverage_gaps: CoverageGapItem[];
   violations: ViolationItem[];
+  override_history?: OverrideHistoryItem[];
 }
 
 export interface RosterDetailResponse {
@@ -293,6 +328,8 @@ export interface RosterDetailResponse {
   version: number;
   parent_id: number | null;
   status: string;
+  revision?: number;
+  published_at?: string | null;
   solver_status: SolverStatus;
   master_data: {
     pods: PodItem[];
@@ -421,4 +458,78 @@ export interface RepairDiffResponse {
   gaps_created: RepairDiffGapItem[];
   gaps_resolved: RepairDiffGapItem[];
   gaps_unchanged: RepairDiffGapItem[];
+}
+
+export interface PatchDutyInput {
+  process_id: number;
+  is_cover: boolean;
+  locked?: boolean;
+}
+
+export interface PatchRosterDayPayload {
+  employee_id: number;
+  on_date: string;
+  status: RosterDayStatus;
+  duties?: PatchDutyInput[];
+  locked?: boolean;
+  is_weekly_off?: boolean;
+  expected_revision: number;
+}
+
+export interface PatchRosterDayResponse {
+  roster_id: number;
+  revision: number;
+  status: string;
+  can_publish: boolean;
+  day: RosterDayEntry;
+  delta: {
+    added: ViolationItem[];
+    resolved: ViolationItem[];
+    added_count: number;
+    resolved_count: number;
+  };
+  hard_violations_count: number;
+  unacknowledged_breaches_count: number;
+  total_shortfall: number;
+  violation_counts_by_severity: Record<string, number>;
+  violation_counts_by_code: Record<string, number>;
+  coverage_gaps: CoverageGapItem[];
+  violations: ViolationItem[];
+  override_history: OverrideHistoryItem[];
+}
+
+export interface CreateOverridePayload {
+  violation_key: string;
+  reason: string;
+  expected_revision: number;
+}
+
+export interface CreateOverrideResponse {
+  roster_id: number;
+  revision: number;
+  status: string;
+  override: ActiveOverrideInfo & {
+    violation_key: string;
+    code: string;
+    on_date: string;
+  };
+  can_publish: boolean;
+  hard_violations_count: number;
+  unacknowledged_breaches_count: number;
+  coverage_gaps: CoverageGapItem[];
+  violations: ViolationItem[];
+  override_history: OverrideHistoryItem[];
+}
+
+export interface PublishRosterResponse {
+  roster_id: number;
+  month: string;
+  version: number;
+  status: string;
+  revision: number;
+  published_at: string;
+  can_publish: boolean;
+  total_shortfall: number;
+  violation_counts_by_severity: Record<string, number>;
+  override_history: OverrideHistoryItem[];
 }

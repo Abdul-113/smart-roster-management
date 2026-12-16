@@ -1,10 +1,15 @@
 import type {
   CreateLeavePayload,
+  CreateOverridePayload,
+  CreateOverrideResponse,
   DailyCoverageSummary,
   GenerationJobResponse,
   LeaveRequestResponse,
   MetaResponse,
+  PatchRosterDayPayload,
+  PatchRosterDayResponse,
   PrototypeDataset,
+  PublishRosterResponse,
   RepairDiffResponse,
   RepairExamplePayload,
   RosterDayEntry,
@@ -68,6 +73,18 @@ export interface RosterDataClient {
   ): Promise<GenerationJobResponse>;
   fetchRepairDiff(rosterId: number): Promise<RepairDiffResponse>;
   fetchGenerationJob(jobId: number): Promise<GenerationJobResponse>;
+  patchRosterDay(
+    rosterId: number,
+    payload: PatchRosterDayPayload,
+  ): Promise<PatchRosterDayResponse>;
+  createOverride(
+    rosterId: number,
+    payload: CreateOverridePayload,
+  ): Promise<CreateOverrideResponse>;
+  publishRoster(
+    rosterId: number,
+    expectedRevision: number,
+  ): Promise<PublishRosterResponse>;
   loadRepairBaseline(): Promise<{
     repair_example: RepairExamplePayload;
     master_data: PrototypeDataset["master_data"];
@@ -135,6 +152,39 @@ export const rosterClient: RosterDataClient = {
     return readApiJson<GenerationJobResponse>(`/api/jobs/${jobId}`);
   },
 
+  async patchRosterDay(
+    rosterId: number,
+    payload: PatchRosterDayPayload,
+  ): Promise<PatchRosterDayResponse> {
+    return readApiJson<PatchRosterDayResponse>(`/api/rosters/${rosterId}/days`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async createOverride(
+    rosterId: number,
+    payload: CreateOverridePayload,
+  ): Promise<CreateOverrideResponse> {
+    return readApiJson<CreateOverrideResponse>(`/api/rosters/${rosterId}/overrides`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async publishRoster(
+    rosterId: number,
+    expectedRevision: number,
+  ): Promise<PublishRosterResponse> {
+    return readApiJson<PublishRosterResponse>(`/api/rosters/${rosterId}/publish`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ expected_revision: expectedRevision }),
+    });
+  },
+
   async loadRepairBaseline() {
     try {
       const resp = await fetch(PROTOTYPE_DATA_URL, {
@@ -177,12 +227,15 @@ export function buildDatasetFromLiveRoster(
     ...detail.roster,
     solver_status: violations.solver_status,
     can_publish: violations.can_publish,
+    hard_violations_count: violations.hard_violations_count,
+    unacknowledged_breaches_count: violations.unacknowledged_breaches_count,
     total_shortfall: violations.total_shortfall,
     violation_counts_by_severity: violations.violation_counts_by_severity,
     violation_counts_by_code: violations.violation_counts_by_code,
     pending_checks: violations.pending_checks,
     coverage_gaps: violations.coverage_gaps,
     violations: violations.violations,
+    override_history: violations.override_history,
   };
 
   const fallbackRepair: RepairExamplePayload = repairExample ?? {

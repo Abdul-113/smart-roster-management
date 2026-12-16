@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Sequence
 from datetime import date
+import hashlib
+import json
 from typing import Any
 
 from roster_core.models import (
@@ -13,6 +16,8 @@ from roster_core.models import (
     RosterDayStatus,
     RosterInput,
     RosterPlan,
+    ViolationCode,
+    ViolationSeverity,
 )
 from roster_core.rules import (
     build_demand_map,
@@ -22,12 +27,75 @@ from roster_core.rules import (
     is_employee_active,
     month_dates,
 )
-from roster_core.validator import ValidationResult, Violation, validate_roster
+from roster_core.validator import (
+    BreachOverride,
+    ValidationResult,
+    Violation,
+    validate_roster,
+)
 
-from app.models import RosterModel
+from app.models import RosterModel, ViolationOverrideModel
 from app.snapshots import roster_input_from_snapshot
 
 WEEKDAY_NAMES = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+
+
+def _normalize_detail_value(val: Any) -> Any:
+    if isinstance(val, tuple):
+        return [_normalize_detail_value(x) for x in val]
+    if isinstance(val, list):
+        return [_normalize_detail_value(x) for x in val]
+    if isinstance(val, dict):
+        return {str(k): _normalize_detail_value(val[k]) for k in sorted(val)}
+    if isinstance(val, date):
+        return val.isoformat()
+    return val
+
+
+def canonical_violation_key(v: Violation) -> str:
+    """Build deterministic key covering code, date, process, employee_ids, scope, and material details."""
+    base = v.violation_key
+    details = v.details or {}
+
+    if v.code == ViolationCode.C1_COVERAGE_SHORTFALL:
+        req = int(details.get("required", 0))
+        act = int(details.get("actual", 0))
+        sf = int(details.get("shortfall", max(0, req - act)))
+        key = f"{base}|d=req:{req},act:{act},sf:{sf}"
+    elif v.code == ViolationCode.C2_WEEKLY_OFF_SHORTFALL:
+        ws = details.get("week_start", "")
+        we = details.get("week_end", "")
+        req = details.get("required_weekly_offs", "")
+        act = details.get("actual_weekly_offs", "")
+        key = f"{base}|d=ws:{ws},we:{we},req:{req},act:{act}"
+    elif v.code == ViolationCode.C3_MAX_CONSECUTIVE_DAYS:
+        streak = details.get("streak", "")
+        max_days = details.get("max_consecutive_days", "")
+        key = f"{base}|d=streak:{streak},max:{max_days}"
+    elif v.code == ViolationCode.C4_CAPACITY_EXCEEDED:
+        load = details.get("load_units", "")
+        cap = details.get("daily_capacity", "")
+        key = f"{base}|d=load:{load},cap:{cap}"
+    else:
+        material = {
+            str(k): _normalize_detail_value(details[k])
+            for k in sorted(details)
+            if k not in ("candidate_replacements", "missing_carry_in_dates")
+        }
+        payload_str = json.dumps(
+            {"material": material, "message": v.message},
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        digest = hashlib.sha256(payload_str.encode("utf-8")).hexdigest()[:12]
+        key = f"{base}|h={digest}"
+
+    if len(key) <= 250:
+        return key
+
+    full_digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:20]
+    proc_part = v.process_id if v.process_id is not None else "-"
+    return f"{v.code.value}:{v.on_date.isoformat()}:p={proc_part}:h={full_digest}"
 
 
 def _fmt_date(on_date: date) -> str:
@@ -226,11 +294,35 @@ def _replacement_analysis(
 
 def recompute_roster_validation(
     roster_row: RosterModel,
+    override_rows: Sequence[ViolationOverrideModel] | None = None,
 ) -> tuple[RosterInput, RosterPlan, ValidationResult, dict[str, Any]]:
-    """Recompute M2 validation strictly from persisted roster days and its own input snapshot."""
+    """Recompute M2 validation strictly from persisted roster days, snapshot, and active overrides."""
     roster_input = roster_input_from_snapshot(roster_row.input_snapshot)
     plan = roster_plan_from_model(roster_row, roster_input)
-    val = validate_roster(roster_input, plan)
+
+    raw_overrides = sorted(
+        list(override_rows if override_rows is not None else roster_row.violation_overrides),
+        key=lambda row: row.id,
+    )
+    latest_override_by_key: dict[str, ViolationOverrideModel] = {}
+    for row in raw_overrides:
+        latest_override_by_key[row.violation_key] = row
+
+    base_val = validate_roster(roster_input, plan)
+    matched_m2_overrides: dict[str, BreachOverride] = {}
+    for v in base_val.violations:
+        if v.severity != ViolationSeverity.BREACH:
+            continue
+        ckey = canonical_violation_key(v)
+        ov_row = latest_override_by_key.get(ckey)
+        if ov_row is not None:
+            matched_m2_overrides[v.violation_key] = BreachOverride(
+                override_reason=ov_row.reason,
+                override_by=ov_row.override_by,
+                override_at=ov_row.override_at,
+            )
+
+    val = validate_roster(roster_input, plan, overrides=matched_m2_overrides)
 
     emp_by_id = {e.id: e for e in roster_input.employees}
     brand_by_id = {b.id: b for b in roster_input.brands}
@@ -238,8 +330,14 @@ def recompute_roster_validation(
 
     coverage_gaps: list[dict[str, Any]] = []
     violations_payload: list[dict[str, Any]] = []
+    active_matched_keys: set[str] = set()
 
     for v in val.violations:
+        ckey = canonical_violation_key(v)
+        active_ov = latest_override_by_key.get(ckey) if v.is_overridden else None
+        if active_ov is not None:
+            active_matched_keys.add(ckey)
+
         proc = proc_by_id.get(v.process_id) if v.process_id is not None else None
         brand = brand_by_id.get(proc.brand_id) if proc is not None else None
         emp_names = [emp_by_id[eid].name for eid in v.employee_ids if eid in emp_by_id]
@@ -264,6 +362,7 @@ def recompute_roster_validation(
             reason = _humanize_gap_reason(roster_input, proc.id, v.on_date, required, actual)
             coverage_gaps.append(
                 {
+                    "violation_key": ckey,
                     "brand_id": brand.id,
                     "brand_name": brand.name,
                     "process_id": proc.id,
@@ -274,6 +373,17 @@ def recompute_roster_validation(
                     "actual": actual,
                     "shortfall": shortfall,
                     "reason": reason,
+                    "is_overridden": v.is_overridden,
+                    "override": (
+                        {
+                            "id": active_ov.id,
+                            "reason": active_ov.reason,
+                            "override_by": active_ov.override_by,
+                            "override_at": active_ov.override_at.isoformat(),
+                        }
+                        if active_ov is not None
+                        else None
+                    ),
                     "replacement_candidates": candidates,
                     "cannot_cover_reasons": cannot_cover,
                 }
@@ -281,7 +391,7 @@ def recompute_roster_validation(
 
         violations_payload.append(
             {
-                "violation_key": v.violation_key,
+                "violation_key": ckey,
                 "code": v.code.value,
                 "severity": v.severity.value,
                 "on_date": v.on_date.isoformat(),
@@ -298,6 +408,18 @@ def recompute_roster_validation(
                     emp_names,
                 ),
                 "involves_lock": v.involves_lock,
+                "overridable": v.severity == ViolationSeverity.BREACH,
+                "is_overridden": v.is_overridden,
+                "override": (
+                    {
+                        "id": active_ov.id,
+                        "reason": active_ov.reason,
+                        "override_by": active_ov.override_by,
+                        "override_at": active_ov.override_at.isoformat(),
+                    }
+                    if active_ov is not None
+                    else None
+                ),
                 "eligible_count": eligible_count,
                 "details": {
                     k: list(val_item) if isinstance(val_item, tuple) else val_item
@@ -322,6 +444,28 @@ def recompute_roster_validation(
         for pc in val.pending_checks
     ]
 
+    override_history = [
+        {
+            "id": row.id,
+            "violation_key": row.violation_key,
+            "code": row.code,
+            "on_date": row.on_date.isoformat(),
+            "reason": row.reason,
+            "override_by": row.override_by,
+            "override_at": row.override_at.isoformat(),
+            "is_latest_for_key": (
+                latest_override_by_key.get(row.violation_key) is not None
+                and latest_override_by_key[row.violation_key].id == row.id
+            ),
+            "active": (
+                latest_override_by_key.get(row.violation_key) is not None
+                and latest_override_by_key[row.violation_key].id == row.id
+                and row.violation_key in active_matched_keys
+            ),
+        }
+        for row in reversed(raw_overrides)
+    ]
+
     total_shortfall = sum(g["shortfall"] for g in coverage_gaps)
 
     bundle = {
@@ -329,14 +473,19 @@ def recompute_roster_validation(
         "month": roster_row.month.strftime("%Y-%m"),
         "version": roster_row.version,
         "status": roster_row.status,
+        "revision": roster_row.revision,
+        "published_at": roster_row.published_at.isoformat() if roster_row.published_at else None,
         "solver_status": roster_row.solver_status,
         "can_publish": val.can_publish,
+        "hard_violations_count": len(val.hard_violations),
+        "unacknowledged_breaches_count": len(val.unacknowledged_breaches),
         "total_shortfall": total_shortfall,
         "violation_counts_by_severity": dict(sev_counts),
         "violation_counts_by_code": dict(code_counts),
         "pending_checks": pending_checks,
         "coverage_gaps": coverage_gaps,
         "violations": violations_payload,
+        "override_history": override_history,
     }
     return roster_input, plan, val, bundle
 
@@ -541,6 +690,8 @@ def build_roster_detail_payload(roster_row: RosterModel) -> dict[str, Any]:
         "version": roster_row.version,
         "parent_id": roster_row.parent_id,
         "status": roster_row.status,
+        "revision": roster_row.revision,
+        "published_at": roster_row.published_at.isoformat() if roster_row.published_at else None,
         "solver_status": roster_row.solver_status,
         "master_data": serialize_snapshot_master_data(roster_input),
         "roster": {
@@ -550,6 +701,8 @@ def build_roster_detail_payload(roster_row: RosterModel) -> dict[str, Any]:
             "total_shortfall": val_bundle["total_shortfall"],
             "has_usable_solution": True,
             "can_publish": val_bundle["can_publish"],
+            "hard_violations_count": val_bundle["hard_violations_count"],
+            "unacknowledged_breaches_count": val_bundle["unacknowledged_breaches_count"],
             "violation_counts_by_severity": val_bundle["violation_counts_by_severity"],
             "violation_counts_by_code": val_bundle["violation_counts_by_code"],
             "pending_checks": val_bundle["pending_checks"],
@@ -557,6 +710,7 @@ def build_roster_detail_payload(roster_row: RosterModel) -> dict[str, Any]:
             "daily_summary": daily_summary,
             "coverage_gaps": val_bundle["coverage_gaps"],
             "violations": val_bundle["violations"],
+            "override_history": val_bundle["override_history"],
         },
     }
 

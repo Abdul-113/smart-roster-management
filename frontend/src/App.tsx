@@ -18,6 +18,10 @@ export function App() {
   const [dataset, setDataset] = useState<PrototypeDataset | null>(null);
   const [rosterVersions, setRosterVersions] = useState<RosterVersionSummary[]>([]);
   const [selectedRosterId, setSelectedRosterId] = useState<number | null>(null);
+  const [selectedRevision, setSelectedRevision] = useState<number>(0);
+  const [selectedStatus, setSelectedStatus] = useState<string>("draft");
+  const [selectedVersionNum, setSelectedVersionNum] = useState<number>(1);
+  const [selectedPublishedAt, setSelectedPublishedAt] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [activeScreen, setActiveScreen] = useState<ScreenId>("grid");
@@ -57,6 +61,10 @@ export function App() {
       ]);
 
       setSelectedRosterId(targetVersion.id);
+      setSelectedRevision(detail.revision ?? violations.revision ?? targetVersion.revision ?? 0);
+      setSelectedStatus(detail.status);
+      setSelectedVersionNum(detail.version);
+      setSelectedPublishedAt(detail.published_at ?? null);
       setDataset(buildDatasetFromLiveRoster(detail, violations, meta, null));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to load roster data");
@@ -121,6 +129,10 @@ export function App() {
     await loadWorkspace(newRosterId, { silent: true });
   };
 
+  const handleRefreshActive = async () => {
+    await loadWorkspace(selectedRosterId, { silent: true });
+  };
+
   return (
     <AppShell
       activeScreen={activeScreen}
@@ -137,11 +149,23 @@ export function App() {
           onNavigateConflicts={() => setActiveScreen("conflicts")}
           rosterVersions={rosterVersions}
           selectedRosterId={selectedRosterId}
+          selectedRevision={selectedRevision}
+          selectedRosterStatus={selectedStatus}
           onSelectRoster={handleSelectRoster}
+          onRefreshActiveRoster={handleRefreshActive}
         />
       )}
       {activeScreen === "conflicts" && (
-        <ConflictCenterScreen dataset={dataset} onJumpToDay={handleJumpToDay} />
+        <ConflictCenterScreen
+          dataset={dataset}
+          rosterId={selectedRosterId}
+          revision={selectedRevision}
+          rosterStatus={selectedStatus}
+          rosterVersion={selectedVersionNum}
+          publishedAt={selectedPublishedAt}
+          onJumpToDay={handleJumpToDay}
+          onRosterUpdated={handleRefreshActive}
+        />
       )}
       {activeScreen === "generate" && (
         <GenerateRosterScreen

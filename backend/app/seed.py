@@ -34,6 +34,7 @@ from app.models import (  # noqa: E402
     RosterModel,
     ShiftModel,
     ViolationModel,
+    ViolationOverrideModel,
     WeekOffPreferenceModel,
 )
 from app.repository import get_table_row_counts  # noqa: E402
@@ -404,6 +405,7 @@ def reset_database_data(db: Session) -> None:
     db.execute(update(PodModel).values(lead_employee_id=None))
     for model_cls in (
         GenerationJobModel,
+        ViolationOverrideModel,
         ViolationModel,
         DutyModel,
         RosterDayModel,

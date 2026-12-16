@@ -7,7 +7,7 @@ import os
 from contextlib import asynccontextmanager
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, Union
 
 from fastapi import Depends, FastAPI, HTTPException, Response, status
 from fastapi.responses import FileResponse
@@ -52,6 +52,18 @@ from app.roster_views import (
     build_roster_detail_payload,
     recompute_roster_validation,
 )
+from app.roster_service import (
+    DutyEditSpec,
+    InvalidRosterEditError,
+    PublishBlockedError,
+    RevisionMismatchError,
+    RosterNotFoundError,
+    RosterPublishedError,
+    ViolationKeyNotFoundError,
+    add_violation_override,
+    edit_roster_day,
+    publish_roster,
+)
 from app.snapshots import MissingInputSnapshotError, has_valid_input_snapshot
 from roster_core.rules import month_bounds, parse_operating_weekdays
 
@@ -77,6 +89,40 @@ class RepairRosterRequest(BaseModel):
     """Request payload for triggering a persisted repair job from a source roster."""
 
     leave_request_id: int
+
+
+class DutyPatchItem(BaseModel):
+    """Structured duty entry for PATCH /api/rosters/{id}/days."""
+
+    process_id: int
+    is_cover: bool = False
+    locked: bool | None = None
+
+
+class PatchRosterDayRequest(BaseModel):
+    """Manual cell edit request requiring optimistic expected_revision."""
+
+    employee_id: int
+    on_date: date
+    status: Literal["working", "weekly_off", "holiday", "leave", "comp_off", "inactive"]
+    duties: list[Union[int, DutyPatchItem]] | None = None
+    locked: bool | None = None
+    is_weekly_off: bool | None = None
+    expected_revision: int
+
+
+class CreateOverrideRequest(BaseModel):
+    """Append-only manager override request for a single BREACH violation key."""
+
+    violation_key: str = Field(min_length=1)
+    reason: str = Field(min_length=1)
+    expected_revision: int
+
+
+class PublishRosterRequest(BaseModel):
+    """Publish gate request requiring optimistic expected_revision."""
+
+    expected_revision: int
 
 
 def _cleanup_abandoned_jobs_on_startup(fastapi_app: FastAPI) -> None:
@@ -129,7 +175,10 @@ def _resolve_frontend_dist_dir() -> Path:
 def _load_roster_with_days(db: Session, roster_id: int) -> RosterModel:
     roster = db.scalar(
         select(RosterModel)
-        .options(selectinload(RosterModel.roster_days).selectinload(RosterDayModel.duties))
+        .options(
+            selectinload(RosterModel.roster_days).selectinload(RosterDayModel.duties),
+            selectinload(RosterModel.violation_overrides),
+        )
         .where(RosterModel.id == roster_id)
     )
     if roster is None:
@@ -311,6 +360,8 @@ def list_rosters(db: Session = Depends(get_db)) -> dict[str, Any]:
                 "version": r.version,
                 "parent_id": r.parent_id,
                 "status": r.status,
+                "revision": r.revision,
+                "published_at": r.published_at.isoformat() if r.published_at else None,
                 "solver_status": r.solver_status,
                 "has_input_snapshot": has_valid_input_snapshot(r.input_snapshot),
                 "day_count": day_counts.get(r.id, 0),
@@ -492,6 +543,99 @@ def get_roster_repair_diff(
             status_code=status.HTTP_409_CONFLICT,
             detail=str(exc),
         ) from exc
+
+
+@app.patch("/api/rosters/{roster_id}/days")
+def patch_roster_day(
+    roster_id: int,
+    payload: PatchRosterDayRequest,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Edit/lock/unlock one employee-date cell on a draft roster and revalidate with M2."""
+    duty_specs: list[DutyEditSpec] | None = None
+    if payload.duties is not None:
+        duty_specs = []
+        for item in payload.duties:
+            if isinstance(item, int):
+                duty_specs.append(DutyEditSpec(process_id=item))
+            else:
+                duty_specs.append(
+                    DutyEditSpec(
+                        process_id=item.process_id,
+                        is_cover=item.is_cover,
+                        locked=item.locked,
+                    )
+                )
+
+    try:
+        return edit_roster_day(
+            db,
+            roster_id,
+            employee_id=payload.employee_id,
+            on_date=payload.on_date,
+            status_str=payload.status,
+            duties=duty_specs,
+            locked=payload.locked,
+            is_weekly_off=payload.is_weekly_off,
+            expected_revision=payload.expected_revision,
+        )
+    except RosterNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except (RosterPublishedError, RevisionMismatchError, MissingInputSnapshotError) as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except InvalidRosterEditError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
+
+
+@app.post("/api/rosters/{roster_id}/overrides")
+def post_roster_override(
+    roster_id: int,
+    payload: CreateOverrideRequest,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Record an append-only manager override for one exact BREACH violation_key."""
+    try:
+        return add_violation_override(
+            db,
+            roster_id,
+            violation_key=payload.violation_key,
+            reason=payload.reason,
+            expected_revision=payload.expected_revision,
+        )
+    except (RosterNotFoundError, ViolationKeyNotFoundError) as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except (RosterPublishedError, RevisionMismatchError, MissingInputSnapshotError) as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except InvalidRosterEditError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
+
+
+@app.post("/api/rosters/{roster_id}/publish")
+def post_publish_roster(
+    roster_id: int,
+    payload: PublishRosterRequest,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Revalidate with overrides and publish a draft roster atomically."""
+    try:
+        return publish_roster(
+            db,
+            roster_id,
+            expected_revision=payload.expected_revision,
+        )
+    except RosterNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except (
+        RosterPublishedError,
+        RevisionMismatchError,
+        PublishBlockedError,
+        MissingInputSnapshotError,
+    ) as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
 
 @app.get("/api/jobs/{job_id}")
