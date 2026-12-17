@@ -7,6 +7,7 @@ import type {
   ProcessItem,
   PrototypeDataset,
   RosterDayEntry,
+  RosterDayStatus,
   ViolationItem,
 } from "../types/roster";
 import { formatDayHeaderParts, formatDisplayDate } from "../utils/dateUtils";
@@ -23,6 +24,15 @@ const OFF_STATUS_LABEL: Record<RosterDayEntry["status"], string> = {
   leave: "Leave",
   comp_off: "Comp off",
   inactive: "Inactive",
+};
+
+const OFF_STATUS_TONE: Record<RosterDayStatus, string> = {
+  working: "border-[#E4E4E0] bg-[#FFFFFF] text-[#1C1C1A]",
+  weekly_off: "border-[#E4E4E0] bg-[#F7F7F5] text-[#5C5C57]",
+  holiday: "border-[#D7DDD9] bg-[#F2F4F3] text-[#45524C]",
+  leave: "border-dashed border-[#C8C8C2] bg-[#F7F7F5] text-[#1C1C1A]",
+  comp_off: "border-[#B9D4CC] bg-[#F3F8F6] text-[#1F5C4D]",
+  inactive: "border-[#E4E4E0] bg-[#F7F7F5] text-[#5C5C57]/75",
 };
 
 interface SharedCellClickHandler {
@@ -340,7 +350,7 @@ export function BrandRosterView({
                           <button
                             type="button"
                             onClick={() => onSelectCell(employee, entry)}
-                            className="flex h-[28px] w-full items-center rounded-[4px] border border-[#E4E4E0] bg-[#F7F7F5] px-1.5 text-left text-[12px] text-[#5C5C57] hover:border-[#1F5C4D]"
+                            className={`flex h-[28px] w-full items-center rounded-[4px] border px-1.5 text-left text-[12px] transition-colors hover:border-[#1F5C4D] ${OFF_STATUS_TONE[entry.status]}`}
                           >
                             <span className="truncate">{label}</span>
                           </button>
@@ -362,16 +372,22 @@ export function BrandRosterView({
                           onClick={() => onSelectCell(employee, entry)}
                           className="flex w-full flex-col gap-[2px] text-left"
                         >
-                          {displayDuties.slice(0, 2).map((d) => (
-                            <div
-                              key={d.process_id}
-                              className={`truncate rounded-[4px] border border-[#E4E4E0] border-l-[2px] px-1.5 py-[1px] text-[12px] ${
-                                d.brand_id === brand.id
-                                  ? "border-l-[#1F5C4D] bg-[#FFFFFF] font-medium text-[#1C1C1A]"
-                                  : "border-l-[#E4E4E0] bg-[#F7F7F5] text-[#5C5C57]"
-                              }`}
-                            >
-                              {d.brand_name} {d.process_type}
+                          {displayDuties.slice(0, 2).map((d, idx) => (
+                            <div key={d.process_id} className="flex items-center gap-1">
+                              <div
+                                className={`min-w-0 flex-1 truncate rounded-[4px] border border-[#E4E4E0] border-l-[2px] px-1.5 py-[1px] text-[12px] ${
+                                  d.brand_id === brand.id
+                                    ? "border-l-[#1F5C4D] bg-[#FFFFFF] font-medium text-[#1C1C1A]"
+                                    : "border-l-[#E4E4E0] bg-[#F7F7F5] text-[#5C5C57]"
+                                }`}
+                              >
+                                {d.brand_name} {d.process_type}
+                              </div>
+                              {idx === 1 && displayDuties.length > 2 && (
+                                <span className="shrink-0 rounded-[4px] border border-[#E4E4E0] bg-[#F7F7F5] px-1 py-[1px] text-[12px] font-medium text-[#1F5C4D] tabular-nums">
+                                  +{displayDuties.length - 2}
+                                </span>
+                              )}
                             </div>
                           ))}
                         </button>
@@ -632,7 +648,7 @@ export function ProcessRosterView({
                           <button
                             type="button"
                             onClick={() => onSelectCell(employee, entry)}
-                            className="flex h-[28px] w-full items-center rounded-[4px] border border-[#E4E4E0] bg-[#F7F7F5] px-1.5 text-left text-[12px] text-[#5C5C57] hover:border-[#1F5C4D]"
+                            className={`flex h-[28px] w-full items-center rounded-[4px] border px-1.5 text-left text-[12px] transition-colors hover:border-[#1F5C4D] ${OFF_STATUS_TONE[entry.status]}`}
                           >
                             <span className="truncate">{label}</span>
                           </button>
@@ -658,16 +674,22 @@ export function ProcessRosterView({
                           onClick={() => onSelectCell(employee, entry)}
                           className="flex w-full flex-col gap-[2px] text-left"
                         >
-                          {sortedDuties.slice(0, 2).map((d) => (
-                            <div
-                              key={d.process_id}
-                              className={`truncate rounded-[4px] border border-[#E4E4E0] border-l-[2px] px-1.5 py-[1px] text-[12px] ${
-                                d.process_id === process.id
-                                  ? "border-l-[#1F5C4D] bg-[#FFFFFF] font-medium text-[#1C1C1A]"
-                                  : "border-l-[#E4E4E0] bg-[#F7F7F5] text-[#5C5C57]"
-                              }`}
-                            >
-                              {d.brand_name} {d.process_type}
+                          {sortedDuties.slice(0, 2).map((d, idx) => (
+                            <div key={d.process_id} className="flex items-center gap-1">
+                              <div
+                                className={`min-w-0 flex-1 truncate rounded-[4px] border border-[#E4E4E0] border-l-[2px] px-1.5 py-[1px] text-[12px] ${
+                                  d.process_id === process.id
+                                    ? "border-l-[#1F5C4D] bg-[#FFFFFF] font-medium text-[#1C1C1A]"
+                                    : "border-l-[#E4E4E0] bg-[#F7F7F5] text-[#5C5C57]"
+                                }`}
+                              >
+                                {d.brand_name} {d.process_type}
+                              </div>
+                              {idx === 1 && sortedDuties.length > 2 && (
+                                <span className="shrink-0 rounded-[4px] border border-[#E4E4E0] bg-[#F7F7F5] px-1 py-[1px] text-[12px] font-medium text-[#1F5C4D] tabular-nums">
+                                  +{sortedDuties.length - 2}
+                                </span>
+                              )}
                             </div>
                           ))}
                           {!coversThisProcess && sortedDuties.length === 0 && (
@@ -837,8 +859,8 @@ export function EmployeeRosterView({
                       <span
                         className={`inline-block rounded-[4px] border px-1.5 py-0.5 font-medium ${
                           entry.status === "working"
-                            ? "border-[#1F5C4D] bg-[#FFFFFF] text-[#1F5C4D]"
-                            : "border-[#E4E4E0] bg-[#F7F7F5] text-[#5C5C57]"
+                            ? "border-[#B9D4CC] bg-[#F3F8F6] text-[#1F5C4D]"
+                            : OFF_STATUS_TONE[entry.status]
                         }`}
                       >
                         {OFF_STATUS_LABEL[entry.status]}
@@ -848,10 +870,34 @@ export function EmployeeRosterView({
                     )}
                   </td>
                   <td className="whitespace-nowrap px-3 py-1.5 text-[#5C5C57]">
-                    {entry?.is_weekly_off ? "Yes" : "No"}
+                    {entry?.is_weekly_off ? "Designated" : "—"}
                   </td>
                   <td className="whitespace-nowrap px-3 py-1.5 tabular-nums text-[#1C1C1A]">
-                    {entry ? `${entry.load_units} / ${entry.daily_capacity}u` : "—"}
+                    {entry ? (
+                      <div className="flex items-center gap-2">
+                        <span>
+                          {entry.load_units} / {entry.daily_capacity}u
+                        </span>
+                        <span className="inline-block h-1.5 w-10 overflow-hidden rounded-[2px] bg-[#E4E4E0]">
+                          <span
+                            className={`block h-full ${
+                              entry.load_units > entry.daily_capacity
+                                ? "bg-[#9A5B13]"
+                                : "bg-[#1F5C4D]"
+                            }`}
+                            style={{
+                              width: `${
+                                entry.daily_capacity > 0
+                                  ? Math.min(100, Math.round((entry.load_units / entry.daily_capacity) * 100))
+                                  : 0
+                              }%`,
+                            }}
+                          />
+                        </span>
+                      </div>
+                    ) : (
+                      "—"
+                    )}
                   </td>
                   <td className="px-3 py-1.5">
                     {!entry || entry.duties.length === 0 ? (

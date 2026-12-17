@@ -19,6 +19,18 @@ import {
   SetupDrawer,
   StatusPill,
 } from "./SetupPrimitives";
+import {
+  AlertBanner,
+  BTN_PRIMARY,
+  BTN_SECONDARY,
+  BTN_TABLE_ACTION,
+  BTN_TABLE_DANGER,
+  FORM_INPUT_CLASS,
+  FORM_SELECT_CLASS,
+  SearchIcon,
+  StatusBadge,
+  TOOLBAR_CONTROL_CLASS,
+} from "./ui";
 
 export type SetupTabId =
   | "employees"
@@ -93,6 +105,7 @@ export function SetupScreen({
 
   // Search/filter within Setup tabs
   const [searchText, setSearchText] = useState<string>("");
+  const [activeOnly, setActiveOnly] = useState<boolean>(false);
 
   // Drawer & confirmation dialog state
   const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
@@ -297,66 +310,76 @@ export function SetupScreen({
   const q = searchText.trim().toLowerCase();
   const filteredEmployees = useMemo(
     () =>
-      q
-        ? employees.filter(
-            (e) =>
-              e.name.toLowerCase().includes(q) ||
-              e.employee_code.toLowerCase().includes(q) ||
-              e.pod_name.toLowerCase().includes(q),
-          )
-        : employees,
-    [employees, q],
+      employees.filter((e) => {
+        if (activeOnly && !e.active) return false;
+        if (!q) return true;
+        return (
+          e.name.toLowerCase().includes(q) ||
+          e.employee_code.toLowerCase().includes(q) ||
+          e.pod_name.toLowerCase().includes(q)
+        );
+      }),
+    [employees, q, activeOnly],
   );
   const filteredPods = useMemo(
     () =>
-      q
-        ? pods.filter(
-            (p) =>
-              p.name.toLowerCase().includes(q) ||
-              (p.lead_employee_name ?? "").toLowerCase().includes(q),
-          )
-        : pods,
-    [pods, q],
+      pods.filter((p) => {
+        if (activeOnly && !p.active) return false;
+        if (!q) return true;
+        return (
+          p.name.toLowerCase().includes(q) ||
+          (p.lead_employee_name ?? "").toLowerCase().includes(q)
+        );
+      }),
+    [pods, q, activeOnly],
   );
   const filteredBrands = useMemo(
-    () => (q ? brands.filter((b) => b.name.toLowerCase().includes(q)) : brands),
-    [brands, q],
+    () =>
+      brands.filter((b) => {
+        if (activeOnly && !b.active) return false;
+        if (!q) return true;
+        return b.name.toLowerCase().includes(q);
+      }),
+    [brands, q, activeOnly],
   );
   const filteredProcesses = useMemo(
     () =>
-      q
-        ? processes.filter(
-            (p) =>
-              p.brand_name.toLowerCase().includes(q) ||
-              p.type.toLowerCase().includes(q) ||
-              p.shift_name.toLowerCase().includes(q),
-          )
-        : processes,
-    [processes, q],
+      processes.filter((p) => {
+        if (activeOnly && !p.active) return false;
+        if (!q) return true;
+        return (
+          p.brand_name.toLowerCase().includes(q) ||
+          p.type.toLowerCase().includes(q) ||
+          p.shift_name.toLowerCase().includes(q)
+        );
+      }),
+    [processes, q, activeOnly],
   );
   const filteredAssignments = useMemo(
     () =>
-      q
-        ? assignments.filter(
-            (a) =>
-              a.employee_name.toLowerCase().includes(q) ||
-              a.brand_name.toLowerCase().includes(q) ||
-              a.process_type.toLowerCase().includes(q),
-          )
-        : assignments,
-    [assignments, q],
+      assignments.filter((a) => {
+        if (activeOnly && !a.active) return false;
+        if (!q) return true;
+        return (
+          a.employee_name.toLowerCase().includes(q) ||
+          a.brand_name.toLowerCase().includes(q) ||
+          a.process_type.toLowerCase().includes(q)
+        );
+      }),
+    [assignments, q, activeOnly],
   );
   const filteredRules = useMemo(
     () =>
-      q
-        ? coverageRules.filter(
-            (r) =>
-              r.brand_name.toLowerCase().includes(q) ||
-              r.process_type.toLowerCase().includes(q) ||
-              r.rule_type.toLowerCase().includes(q),
-          )
-        : coverageRules,
-    [coverageRules, q],
+      coverageRules.filter((r) => {
+        if (activeOnly && !r.active) return false;
+        if (!q) return true;
+        return (
+          r.brand_name.toLowerCase().includes(q) ||
+          r.process_type.toLowerCase().includes(q) ||
+          r.rule_type.toLowerCase().includes(q)
+        );
+      }),
+    [coverageRules, q, activeOnly],
   );
   const filteredHolidays = useMemo(
     () =>
@@ -450,7 +473,7 @@ export function SetupScreen({
                   });
                   setDrawerOpen(true);
                 }}
-                className="text-[12px] font-medium text-[#1F5C4D] hover:underline"
+                className={BTN_TABLE_ACTION}
               >
                 Edit
               </button>
@@ -480,7 +503,7 @@ export function SetupScreen({
                     },
                   })
                 }
-                className="text-[12px] text-[#5C5C57] hover:text-[#B42318]"
+                className={BTN_TABLE_ACTION}
               >
                 {e.active ? "Deactivate" : "Activate"}
               </button>
@@ -554,7 +577,7 @@ export function SetupScreen({
                 });
                 setDrawerOpen(true);
               }}
-              className="text-[12px] font-medium text-[#1F5C4D] hover:underline"
+              className={BTN_TABLE_ACTION}
             >
               Edit
             </button>
@@ -622,7 +645,7 @@ export function SetupScreen({
                   setBrandForm({ id: b.id, name: b.name, active: b.active });
                   setDrawerOpen(true);
                 }}
-                className="text-[12px] font-medium text-[#1F5C4D] hover:underline"
+                className={BTN_TABLE_ACTION}
               >
                 Edit
               </button>
@@ -645,7 +668,7 @@ export function SetupScreen({
                     },
                   })
                 }
-                className="text-[12px] text-[#5C5C57] hover:text-[#1C1C1A]"
+                className={BTN_TABLE_ACTION}
               >
                 {b.active ? "Deactivate" : "Activate"}
               </button>
@@ -670,7 +693,7 @@ export function SetupScreen({
                     },
                   })
                 }
-                className="text-[12px] text-[#B42318] hover:underline"
+                className={BTN_TABLE_DANGER}
               >
                 Delete
               </button>
@@ -749,7 +772,7 @@ export function SetupScreen({
                 });
                 setDrawerOpen(true);
               }}
-              className="text-[12px] font-medium text-[#1F5C4D] hover:underline"
+              className={BTN_TABLE_ACTION}
             >
               Edit
             </button>
@@ -779,15 +802,9 @@ export function SetupScreen({
       assignCol.accessor("role", {
         header: "Role",
         cell: (info) => (
-          <span
-            className={`inline-block rounded-[4px] border px-1.5 py-0.5 text-[12px] font-medium uppercase ${
-              info.getValue() === "primary"
-                ? "border-[#1F5C4D] bg-[#FFFFFF] text-[#1F5C4D]"
-                : "border-[#E4E4E0] bg-[#F7F7F5] text-[#5C5C57]"
-            }`}
-          >
-            {info.getValue()}
-          </span>
+          <StatusBadge tone={info.getValue() === "primary" ? "accent" : "neutral"}>
+            <span className="capitalize">{info.getValue()}</span>
+          </StatusBadge>
         ),
       }),
       assignCol.accessor("priority", {
@@ -845,7 +862,7 @@ export function SetupScreen({
                   });
                   setDrawerOpen(true);
                 }}
-                className="text-[12px] font-medium text-[#1F5C4D] hover:underline"
+                className={BTN_TABLE_ACTION}
               >
                 Edit
               </button>
@@ -864,7 +881,7 @@ export function SetupScreen({
                       },
                     })
                   }
-                  className="text-[12px] text-[#B42318] hover:underline"
+                  className={BTN_TABLE_DANGER}
                 >
                   Deactivate
                 </button>
@@ -972,7 +989,7 @@ export function SetupScreen({
                   });
                   setDrawerOpen(true);
                 }}
-                className="text-[12px] font-medium text-[#1F5C4D] hover:underline"
+                className={BTN_TABLE_ACTION}
               >
                 Edit
               </button>
@@ -990,7 +1007,7 @@ export function SetupScreen({
                     },
                   })
                 }
-                className="text-[12px] text-[#B42318] hover:underline"
+                className={BTN_TABLE_DANGER}
               >
                 Remove
               </button>
@@ -1039,7 +1056,7 @@ export function SetupScreen({
                   setHolidayForm({ id: h.id, on_date: h.on_date, name: h.name });
                   setDrawerOpen(true);
                 }}
-                className="text-[12px] font-medium text-[#1F5C4D] hover:underline"
+                className={BTN_TABLE_ACTION}
               >
                 Edit
               </button>
@@ -1057,7 +1074,7 @@ export function SetupScreen({
                     },
                   })
                 }
-                className="text-[12px] text-[#B42318] hover:underline"
+                className={BTN_TABLE_DANGER}
               >
                 Remove
               </button>
@@ -1267,67 +1284,143 @@ export function SetupScreen({
 
   const currentTabMeta = TABS.find((t) => t.id === activeTab)!;
 
+  const tabCounts: Record<SetupTabId, number> = {
+    employees: employees.length,
+    pods: pods.length,
+    brands: brands.length,
+    processes: processes.length,
+    assignments: assignments.length,
+    coverage_rules: coverageRules.length,
+    holidays: holidays.length,
+  };
+
+  const activeVisibleCount = (() => {
+    switch (activeTab) {
+      case "employees":
+        return filteredEmployees.length;
+      case "pods":
+        return filteredPods.length;
+      case "brands":
+        return filteredBrands.length;
+      case "processes":
+        return filteredProcesses.length;
+      case "assignments":
+        return filteredAssignments.length;
+      case "coverage_rules":
+        return filteredRules.length;
+      case "holidays":
+        return filteredHolidays.length;
+    }
+  })();
+
+  const activeTotalCount = tabCounts[activeTab];
+
   return (
     <div className="flex h-full flex-col overflow-hidden">
       {/* Header */}
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4E4E0] bg-[#FFFFFF] px-4 py-2.5">
-        <div className="flex items-center gap-3">
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E4E4E0] bg-[#FFFFFF] px-5 py-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
           <h1 className="text-[20px] font-semibold tracking-tight text-[#1C1C1A]">
             Setup
           </h1>
-          <span className="rounded-[6px] border border-[#E4E4E0] bg-[#F7F7F5] px-2 py-0.5 text-[12px] text-[#5C5C57] tabular-nums">
-            {employees.length} employees · {pods.length} pods · {brands.length} brands ·{" "}
+          <StatusBadge tone="neutral">
+            {employees.length} staff · {pods.length} pods · {brands.length} brands ·{" "}
             {processes.length} processes
-          </span>
+          </StatusBadge>
         </div>
 
-        <div className="flex items-center gap-2">
-          <input
-            type="search"
-            aria-label="Filter setup table"
-            placeholder="Filter current tab…"
-            value={searchText}
-            onChange={(e) => setSearchText(e.target.value)}
-            className="w-[200px] rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] px-2.5 py-1 text-[12px] text-[#1C1C1A]"
-          />
-          <button
-            type="button"
-            onClick={openAddDrawer}
-            className="rounded-[6px] border border-[#1F5C4D] bg-[#1F5C4D] px-3 py-1 text-[12px] font-medium text-[#FFFFFF] hover:bg-[#194A3E]"
-          >
-            {currentTabMeta.addLabel}
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={openAddDrawer}
+          className={BTN_PRIMARY}
+        >
+          {currentTabMeta.addLabel}
+        </button>
       </header>
 
-      {/* Tabs strip */}
-      <div className="flex items-center gap-1 border-b border-[#E4E4E0] bg-[#FFFFFF] px-4 py-1.5">
+      {/* Underline Tab Strip */}
+      <div
+        className="flex items-center gap-1 overflow-x-auto border-b border-[#E4E4E0] bg-[#FFFFFF] px-5"
+        role="tablist"
+        aria-label="Setup sections"
+      >
         {TABS.map((tab) => {
           const active = activeTab === tab.id;
           return (
             <button
               key={tab.id}
               type="button"
+              role="tab"
+              aria-selected={active}
               onClick={() => {
                 setActiveTab(tab.id);
                 setSearchText("");
                 setActionError(null);
               }}
-              className={`rounded-[6px] px-2.5 py-1 text-[13px] transition-colors ${
+              className={`-mb-px inline-flex items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-[13px] transition-colors ${
                 active
-                  ? "border border-[#E4E4E0] bg-[#F7F7F5] font-medium text-[#1F5C4D]"
-                  : "border border-transparent text-[#5C5C57] hover:text-[#1C1C1A]"
+                  ? "border-[#1F5C4D] font-medium text-[#1F5C4D]"
+                  : "border-transparent text-[#5C5C57] hover:text-[#1C1C1A]"
               }`}
             >
-              {tab.label}
+              <span>{tab.label}</span>
+              <span className="rounded-[4px] bg-[#F7F7F5] px-1.5 py-0 text-[12px] text-[#5C5C57] tabular-nums">
+                {tabCounts[tab.id]}
+              </span>
             </button>
           );
         })}
       </div>
 
+      {/* Unified Tab Filter Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4E4E0] bg-[#FFFFFF] px-5 py-2">
+        <div className="flex items-center gap-3">
+          <div className="relative flex items-center">
+            <SearchIcon className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[#5C5C57]" />
+            <input
+              type="search"
+              aria-label="Filter setup table"
+              placeholder={`Search ${currentTabMeta.label.toLowerCase()}…`}
+              value={searchText}
+              onChange={(e) => setSearchText(e.target.value)}
+              className={`${TOOLBAR_CONTROL_CLASS} w-[240px] pl-7`}
+            />
+          </div>
+
+          {activeTab !== "holidays" && (
+            <label className="flex cursor-pointer items-center gap-1.5 text-[12px] text-[#1C1C1A]">
+              <input
+                type="checkbox"
+                checked={activeOnly}
+                onChange={(e) => setActiveOnly(e.target.checked)}
+                className="accent-[#1F5C4D]"
+              />
+              Active only
+            </label>
+          )}
+
+          {(searchText || (activeOnly && activeTab !== "holidays")) && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearchText("");
+                setActiveOnly(false);
+              }}
+              className={BTN_SECONDARY}
+            >
+              Reset
+            </button>
+          )}
+        </div>
+
+        <span className="text-[12px] text-[#5C5C57] tabular-nums">
+          Showing {activeVisibleCount} of {activeTotalCount}
+        </span>
+      </div>
+
       {/* Master-data change banner */}
       {masterDataChanged && (
-        <div className="flex items-center justify-between gap-2 border-b border-[#F5D08A] bg-[#FEF8EC] px-4 py-2 text-[12px] text-[#9A5B13]">
+        <div className="flex items-center justify-between gap-2 border-b border-[#F5D08A] bg-[#FEF8EC] px-5 py-2 text-[12px] text-[#9A5B13]">
           <span>
             Master data changed. Existing roster versions keep their own snapshots; generate a new
             draft to apply the changes.
@@ -1343,28 +1436,32 @@ export function SetupScreen({
       )}
 
       {/* Content */}
-      <div className="flex-1 overflow-auto p-3">
+      <div className="flex-1 overflow-auto p-4">
         {actionError && (
-          <div className="mb-3 rounded-[6px] border border-[#FECDCA] bg-[#FEF3F2] px-3 py-2 text-[12px] text-[#B42318]">
+          <AlertBanner tone="danger" className="mb-3">
             {actionError}
-          </div>
+          </AlertBanner>
         )}
 
         {loading ? (
-          <div className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] p-6 text-center text-[13px] text-[#5C5C57]">
+          <div className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] p-8 text-center text-[13px] text-[#5C5C57]">
             Loading setup records from PostgreSQL…
           </div>
         ) : loadError ? (
-          <div className="flex items-center justify-between rounded-[6px] border border-[#FECDCA] bg-[#FEF3F2] p-4 text-[13px] text-[#B42318]">
-            <span>{loadError}</span>
-            <button
-              type="button"
-              onClick={() => void loadAllSetupData()}
-              className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] px-3 py-1 text-[12px] font-medium text-[#1C1C1A]"
-            >
-              Retry
-            </button>
-          </div>
+          <AlertBanner
+            tone="danger"
+            action={
+              <button
+                type="button"
+                onClick={() => void loadAllSetupData()}
+                className={BTN_SECONDARY}
+              >
+                Retry
+              </button>
+            }
+          >
+            {loadError}
+          </AlertBanner>
         ) : (
           <>
             {activeTab === "employees" && (
@@ -1430,26 +1527,40 @@ export function SetupScreen({
       {drawerOpen && empForm && (
         <SetupDrawer
           title={empForm.id === null ? "Add employee" : "Edit employee"}
+          subtitle="Master staff record and rest configuration"
           onClose={closeAllDrawers}
+          footer={
+            <>
+              <button type="button" onClick={closeAllDrawers} className={BTN_SECONDARY}>
+                Cancel
+              </button>
+              <button
+                type="submit"
+                form="emp-form"
+                disabled={saving}
+                className={BTN_PRIMARY}
+              >
+                {saving ? "Saving…" : "Save employee"}
+              </button>
+            </>
+          }
         >
-          <form onSubmit={(e) => void submitEmployee(e)} className="flex flex-col gap-3">
-            {formError && (
-              <div className="rounded-[6px] border border-[#FECDCA] bg-[#FEF3F2] px-3 py-2 text-[12px] text-[#B42318]">
-                {formError}
-              </div>
-            )}
+          <form id="emp-form" onSubmit={(e) => void submitEmployee(e)} className="flex flex-col gap-3.5">
+            {formError && <AlertBanner tone="danger">{formError}</AlertBanner>}
             <div>
-              <label className="mb-1 block text-[12px] text-[#5C5C57]">Full name *</label>
+              <label className="mb-1 block text-[12px] font-medium text-[#5C5C57]">
+                Full name *
+              </label>
               <input
                 type="text"
                 required
                 value={empForm.name}
                 onChange={(e) => setEmpForm({ ...empForm, name: e.target.value })}
-                className="w-full rounded-[6px] border border-[#E4E4E0] px-2.5 py-1.5 text-[13px]"
+                className={FORM_INPUT_CLASS}
               />
             </div>
             <div>
-              <label className="mb-1 block text-[12px] text-[#5C5C57]">
+              <label className="mb-1 block text-[12px] font-medium text-[#5C5C57]">
                 Employee code (blank = auto)
               </label>
               <input
@@ -1457,15 +1568,15 @@ export function SetupScreen({
                 placeholder="e.g. EMP-035"
                 value={empForm.employee_code}
                 onChange={(e) => setEmpForm({ ...empForm, employee_code: e.target.value })}
-                className="w-full rounded-[6px] border border-[#E4E4E0] px-2.5 py-1.5 text-[13px]"
+                className={FORM_INPUT_CLASS}
               />
             </div>
             <div>
-              <label className="mb-1 block text-[12px] text-[#5C5C57]">Pod *</label>
+              <label className="mb-1 block text-[12px] font-medium text-[#5C5C57]">Pod *</label>
               <select
                 value={empForm.pod_id}
                 onChange={(e) => setEmpForm({ ...empForm, pod_id: Number(e.target.value) })}
-                className="w-full rounded-[6px] border border-[#E4E4E0] px-2.5 py-1.5 text-[13px]"
+                className={FORM_SELECT_CLASS}
               >
                 {pods.map((p) => (
                   <option key={p.id} value={p.id}>
@@ -1474,9 +1585,9 @@ export function SetupScreen({
                 ))}
               </select>
             </div>
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-3 gap-2.5">
               <div>
-                <label className="mb-1 block text-[12px] text-[#5C5C57]">Capacity</label>
+                <label className="mb-1 block text-[12px] font-medium text-[#5C5C57]">Capacity</label>
                 <input
                   type="number"
                   min={0}
@@ -1485,11 +1596,11 @@ export function SetupScreen({
                   onChange={(e) =>
                     setEmpForm({ ...empForm, daily_capacity: Number(e.target.value) })
                   }
-                  className="w-full rounded-[6px] border border-[#E4E4E0] px-2 py-1.5 text-[13px] tabular-nums"
+                  className={`${FORM_INPUT_CLASS} tabular-nums`}
                 />
               </div>
               <div>
-                <label className="mb-1 block text-[12px] text-[#5C5C57]">Weekly offs</label>
+                <label className="mb-1 block text-[12px] font-medium text-[#5C5C57]">Weekly offs</label>
                 <input
                   type="number"
                   min={0}
@@ -1498,11 +1609,11 @@ export function SetupScreen({
                   onChange={(e) =>
                     setEmpForm({ ...empForm, weekly_offs: Number(e.target.value) })
                   }
-                  className="w-full rounded-[6px] border border-[#E4E4E0] px-2 py-1.5 text-[13px] tabular-nums"
+                  className={`${FORM_INPUT_CLASS} tabular-nums`}
                 />
               </div>
               <div>
-                <label className="mb-1 block text-[12px] text-[#5C5C57]">Max streak</label>
+                <label className="mb-1 block text-[12px] font-medium text-[#5C5C57]">Max streak</label>
                 <input
                   type="number"
                   min={1}
@@ -1511,31 +1622,31 @@ export function SetupScreen({
                   onChange={(e) =>
                     setEmpForm({ ...empForm, max_consecutive_days: Number(e.target.value) })
                   }
-                  className="w-full rounded-[6px] border border-[#E4E4E0] px-2 py-1.5 text-[13px] tabular-nums"
+                  className={`${FORM_INPUT_CLASS} tabular-nums`}
                 />
               </div>
             </div>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-2 gap-2.5">
               <div>
-                <label className="mb-1 block text-[12px] text-[#5C5C57]">Joined on</label>
+                <label className="mb-1 block text-[12px] font-medium text-[#5C5C57]">Joined on</label>
                 <input
                   type="date"
                   value={empForm.joined_on}
                   onChange={(e) => setEmpForm({ ...empForm, joined_on: e.target.value })}
-                  className="w-full rounded-[6px] border border-[#E4E4E0] px-2 py-1.5 text-[12px] tabular-nums"
+                  className={`${FORM_INPUT_CLASS} text-[12px] tabular-nums`}
                 />
               </div>
               <div>
-                <label className="mb-1 block text-[12px] text-[#5C5C57]">Left on</label>
+                <label className="mb-1 block text-[12px] font-medium text-[#5C5C57]">Left on</label>
                 <input
                   type="date"
                   value={empForm.left_on}
                   onChange={(e) => setEmpForm({ ...empForm, left_on: e.target.value })}
-                  className="w-full rounded-[6px] border border-[#E4E4E0] px-2 py-1.5 text-[12px] tabular-nums"
+                  className={`${FORM_INPUT_CLASS} text-[12px] tabular-nums`}
                 />
               </div>
             </div>
-            <label className="flex items-center gap-2 text-[13px]">
+            <label className="flex cursor-pointer items-center gap-2 pt-1 text-[13px] text-[#1C1C1A]">
               <input
                 type="checkbox"
                 checked={empForm.active}
@@ -1544,13 +1655,6 @@ export function SetupScreen({
               />
               Active employee
             </label>
-            <button
-              type="submit"
-              disabled={saving}
-              className="rounded-[6px] border border-[#1F5C4D] bg-[#1F5C4D] px-3 py-1.5 text-[13px] font-medium text-[#FFFFFF] hover:bg-[#194A3E] disabled:opacity-50"
-            >
-              {saving ? "Saving…" : "Save employee"}
-            </button>
           </form>
         </SetupDrawer>
       )}
@@ -1558,27 +1662,41 @@ export function SetupScreen({
       {drawerOpen && podForm && (
         <SetupDrawer
           title={podForm.id === null ? "Add pod" : "Edit pod"}
+          subtitle="Pod lead must belong to this pod"
           onClose={closeAllDrawers}
+          footer={
+            <>
+              <button type="button" onClick={closeAllDrawers} className={BTN_SECONDARY}>
+                Cancel
+              </button>
+              <button
+                type="submit"
+                form="pod-form"
+                disabled={saving}
+                className={BTN_PRIMARY}
+              >
+                {saving ? "Saving…" : "Save pod"}
+              </button>
+            </>
+          }
         >
-          <form onSubmit={(e) => void submitPod(e)} className="flex flex-col gap-3">
-            {formError && (
-              <div className="rounded-[6px] border border-[#FECDCA] bg-[#FEF3F2] px-3 py-2 text-[12px] text-[#B42318]">
-                {formError}
-              </div>
-            )}
+          <form id="pod-form" onSubmit={(e) => void submitPod(e)} className="flex flex-col gap-3.5">
+            {formError && <AlertBanner tone="danger">{formError}</AlertBanner>}
             <div>
-              <label className="mb-1 block text-[12px] text-[#5C5C57]">Pod name *</label>
+              <label className="mb-1 block text-[12px] font-medium text-[#5C5C57]">
+                Pod name *
+              </label>
               <input
                 type="text"
                 required
                 value={podForm.name}
                 onChange={(e) => setPodForm({ ...podForm, name: e.target.value })}
-                className="w-full rounded-[6px] border border-[#E4E4E0] px-2.5 py-1.5 text-[13px]"
+                className={FORM_INPUT_CLASS}
               />
             </div>
             <div>
-              <label className="mb-1 block text-[12px] text-[#5C5C57]">
-                Pod lead (must belong to this pod)
+              <label className="mb-1 block text-[12px] font-medium text-[#5C5C57]">
+                Pod lead
               </label>
               <select
                 value={podForm.lead_employee_id ?? ""}
@@ -1588,7 +1706,7 @@ export function SetupScreen({
                     lead_employee_id: e.target.value ? Number(e.target.value) : null,
                   })
                 }
-                className="w-full rounded-[6px] border border-[#E4E4E0] px-2.5 py-1.5 text-[13px]"
+                className={FORM_SELECT_CLASS}
               >
                 <option value="">Unassigned</option>
                 {employees.map((emp) => (
@@ -1599,18 +1717,18 @@ export function SetupScreen({
               </select>
             </div>
             <div>
-              <label className="mb-1 block text-[12px] text-[#5C5C57]">
+              <label className="mb-1 block text-[12px] font-medium text-[#5C5C57]">
                 Pod members ({podForm.employee_ids.length} selected)
               </label>
-              <div className="max-h-[220px] overflow-auto rounded-[6px] border border-[#E4E4E0] p-2">
+              <div className="max-h-[240px] overflow-auto rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] p-2">
                 {employees.map((emp) => {
                   const checked = podForm.employee_ids.includes(emp.id);
                   return (
                     <label
                       key={emp.id}
-                      className="flex items-center justify-between py-1 text-[12px]"
+                      className="flex cursor-pointer items-center justify-between rounded-[4px] px-1.5 py-1 text-[12px] hover:bg-[#F7F7F5]"
                     >
-                      <span className="flex items-center gap-2">
+                      <span className="flex items-center gap-2 text-[#1C1C1A]">
                         <input
                           type="checkbox"
                           checked={checked}
@@ -1632,7 +1750,7 @@ export function SetupScreen({
                 })}
               </div>
             </div>
-            <label className="flex items-center gap-2 text-[13px]">
+            <label className="flex cursor-pointer items-center gap-2 pt-1 text-[13px] text-[#1C1C1A]">
               <input
                 type="checkbox"
                 checked={podForm.active}
@@ -1641,13 +1759,6 @@ export function SetupScreen({
               />
               Active pod
             </label>
-            <button
-              type="submit"
-              disabled={saving}
-              className="rounded-[6px] border border-[#1F5C4D] bg-[#1F5C4D] px-3 py-1.5 text-[13px] font-medium text-[#FFFFFF] hover:bg-[#194A3E] disabled:opacity-50"
-            >
-              {saving ? "Saving…" : "Save pod"}
-            </button>
           </form>
         </SetupDrawer>
       )}
@@ -1656,24 +1767,37 @@ export function SetupScreen({
         <SetupDrawer
           title={brandForm.id === null ? "Add brand" : "Edit brand"}
           onClose={closeAllDrawers}
+          footer={
+            <>
+              <button type="button" onClick={closeAllDrawers} className={BTN_SECONDARY}>
+                Cancel
+              </button>
+              <button
+                type="submit"
+                form="brand-form"
+                disabled={saving}
+                className={BTN_PRIMARY}
+              >
+                {saving ? "Saving…" : "Save brand"}
+              </button>
+            </>
+          }
         >
-          <form onSubmit={(e) => void submitBrand(e)} className="flex flex-col gap-3">
-            {formError && (
-              <div className="rounded-[6px] border border-[#FECDCA] bg-[#FEF3F2] px-3 py-2 text-[12px] text-[#B42318]">
-                {formError}
-              </div>
-            )}
+          <form id="brand-form" onSubmit={(e) => void submitBrand(e)} className="flex flex-col gap-3.5">
+            {formError && <AlertBanner tone="danger">{formError}</AlertBanner>}
             <div>
-              <label className="mb-1 block text-[12px] text-[#5C5C57]">Brand name *</label>
+              <label className="mb-1 block text-[12px] font-medium text-[#5C5C57]">
+                Brand name *
+              </label>
               <input
                 type="text"
                 required
                 value={brandForm.name}
                 onChange={(e) => setBrandForm({ ...brandForm, name: e.target.value })}
-                className="w-full rounded-[6px] border border-[#E4E4E0] px-2.5 py-1.5 text-[13px]"
+                className={FORM_INPUT_CLASS}
               />
             </div>
-            <label className="flex items-center gap-2 text-[13px]">
+            <label className="flex cursor-pointer items-center gap-2 pt-1 text-[13px] text-[#1C1C1A]">
               <input
                 type="checkbox"
                 checked={brandForm.active}
@@ -1682,13 +1806,6 @@ export function SetupScreen({
               />
               Active brand
             </label>
-            <button
-              type="submit"
-              disabled={saving}
-              className="rounded-[6px] border border-[#1F5C4D] bg-[#1F5C4D] px-3 py-1.5 text-[13px] font-medium text-[#FFFFFF] hover:bg-[#194A3E] disabled:opacity-50"
-            >
-              {saving ? "Saving…" : "Save brand"}
-            </button>
           </form>
         </SetupDrawer>
       )}
@@ -1697,19 +1814,30 @@ export function SetupScreen({
         <SetupDrawer
           title={procForm.id === null ? "Add process" : "Edit process"}
           onClose={closeAllDrawers}
+          footer={
+            <>
+              <button type="button" onClick={closeAllDrawers} className={BTN_SECONDARY}>
+                Cancel
+              </button>
+              <button
+                type="submit"
+                form="proc-form"
+                disabled={saving}
+                className={BTN_PRIMARY}
+              >
+                {saving ? "Saving…" : "Save process"}
+              </button>
+            </>
+          }
         >
-          <form onSubmit={(e) => void submitProcess(e)} className="flex flex-col gap-3">
-            {formError && (
-              <div className="rounded-[6px] border border-[#FECDCA] bg-[#FEF3F2] px-3 py-2 text-[12px] text-[#B42318]">
-                {formError}
-              </div>
-            )}
+          <form id="proc-form" onSubmit={(e) => void submitProcess(e)} className="flex flex-col gap-3.5">
+            {formError && <AlertBanner tone="danger">{formError}</AlertBanner>}
             <div>
-              <label className="mb-1 block text-[12px] text-[#5C5C57]">Brand *</label>
+              <label className="mb-1 block text-[12px] font-medium text-[#5C5C57]">Brand *</label>
               <select
                 value={procForm.brand_id}
                 onChange={(e) => setProcForm({ ...procForm, brand_id: Number(e.target.value) })}
-                className="w-full rounded-[6px] border border-[#E4E4E0] px-2.5 py-1.5 text-[13px]"
+                className={FORM_SELECT_CLASS}
               >
                 {brands.map((b) => (
                   <option key={b.id} value={b.id}>
@@ -1719,11 +1847,13 @@ export function SetupScreen({
               </select>
             </div>
             <div>
-              <label className="mb-1 block text-[12px] text-[#5C5C57]">Process type *</label>
+              <label className="mb-1 block text-[12px] font-medium text-[#5C5C57]">
+                Process type *
+              </label>
               <select
                 value={procForm.typePreset}
                 onChange={(e) => setProcForm({ ...procForm, typePreset: e.target.value })}
-                className="w-full rounded-[6px] border border-[#E4E4E0] px-2.5 py-1.5 text-[13px]"
+                className={FORM_SELECT_CLASS}
               >
                 {COMMON_PROCESS_TYPES.map((t) => (
                   <option key={t} value={t}>
@@ -1738,16 +1868,16 @@ export function SetupScreen({
                   placeholder="Enter custom process type (e.g. Escalations)"
                   value={procForm.customType}
                   onChange={(e) => setProcForm({ ...procForm, customType: e.target.value })}
-                  className="mt-2 w-full rounded-[6px] border border-[#E4E4E0] px-2.5 py-1.5 text-[13px]"
+                  className={`${FORM_INPUT_CLASS} mt-2`}
                 />
               )}
             </div>
             <div>
-              <label className="mb-1 block text-[12px] text-[#5C5C57]">Shift *</label>
+              <label className="mb-1 block text-[12px] font-medium text-[#5C5C57]">Shift *</label>
               <select
                 value={procForm.shift_id}
                 onChange={(e) => setProcForm({ ...procForm, shift_id: Number(e.target.value) })}
-                className="w-full rounded-[6px] border border-[#E4E4E0] px-2.5 py-1.5 text-[13px]"
+                className={FORM_SELECT_CLASS}
               >
                 {shifts.map((s) => (
                   <option key={s.id} value={s.id}>
@@ -1757,12 +1887,17 @@ export function SetupScreen({
               </select>
             </div>
             <div>
-              <label className="mb-1 block text-[12px] text-[#5C5C57]">Operating weekdays *</label>
+              <label className="mb-1.5 block text-[12px] font-medium text-[#5C5C57]">
+                Operating weekdays *
+              </label>
               <div className="flex flex-wrap gap-2">
                 {WEEKDAYS.map((wd) => {
                   const checked = procForm.operating_weekdays.includes(wd.id);
                   return (
-                    <label key={wd.id} className="flex items-center gap-1 text-[12px]">
+                    <label
+                      key={wd.id}
+                      className="flex cursor-pointer items-center gap-1 rounded-[4px] border border-[#E4E4E0] bg-[#FFFFFF] px-2 py-1 text-[12px] hover:bg-[#F7F7F5]"
+                    >
                       <input
                         type="checkbox"
                         checked={checked}
@@ -1783,17 +1918,19 @@ export function SetupScreen({
               </div>
             </div>
             <div>
-              <label className="mb-1 block text-[12px] text-[#5C5C57]">Workload units</label>
+              <label className="mb-1 block text-[12px] font-medium text-[#5C5C57]">
+                Workload units
+              </label>
               <input
                 type="number"
                 min={0}
                 required
                 value={procForm.load_units}
                 onChange={(e) => setProcForm({ ...procForm, load_units: Number(e.target.value) })}
-                className="w-full rounded-[6px] border border-[#E4E4E0] px-2.5 py-1.5 text-[13px] tabular-nums"
+                className={`${FORM_INPUT_CLASS} tabular-nums`}
               />
             </div>
-            <label className="flex items-center gap-2 text-[13px]">
+            <label className="flex cursor-pointer items-center gap-2 text-[13px] text-[#1C1C1A]">
               <input
                 type="checkbox"
                 checked={procForm.closed_on_holidays}
@@ -1804,7 +1941,7 @@ export function SetupScreen({
               />
               Closed on public holidays
             </label>
-            <label className="flex items-center gap-2 text-[13px]">
+            <label className="flex cursor-pointer items-center gap-2 text-[13px] text-[#1C1C1A]">
               <input
                 type="checkbox"
                 checked={procForm.active}
@@ -1813,13 +1950,6 @@ export function SetupScreen({
               />
               Active process
             </label>
-            <button
-              type="submit"
-              disabled={saving}
-              className="rounded-[6px] border border-[#1F5C4D] bg-[#1F5C4D] px-3 py-1.5 text-[13px] font-medium text-[#FFFFFF] hover:bg-[#194A3E] disabled:opacity-50"
-            >
-              {saving ? "Saving…" : "Save process"}
-            </button>
           </form>
         </SetupDrawer>
       )}
@@ -1828,21 +1958,34 @@ export function SetupScreen({
         <SetupDrawer
           title={assignForm.id === null ? "Add assignment" : "Edit assignment"}
           onClose={closeAllDrawers}
+          footer={
+            <>
+              <button type="button" onClick={closeAllDrawers} className={BTN_SECONDARY}>
+                Cancel
+              </button>
+              <button
+                type="submit"
+                form="assign-form"
+                disabled={saving}
+                className={BTN_PRIMARY}
+              >
+                {saving ? "Saving…" : "Save assignment"}
+              </button>
+            </>
+          }
         >
-          <form onSubmit={(e) => void submitAssignment(e)} className="flex flex-col gap-3">
-            {formError && (
-              <div className="rounded-[6px] border border-[#FECDCA] bg-[#FEF3F2] px-3 py-2 text-[12px] text-[#B42318]">
-                {formError}
-              </div>
-            )}
+          <form id="assign-form" onSubmit={(e) => void submitAssignment(e)} className="flex flex-col gap-3.5">
+            {formError && <AlertBanner tone="danger">{formError}</AlertBanner>}
             <div>
-              <label className="mb-1 block text-[12px] text-[#5C5C57]">Employee *</label>
+              <label className="mb-1 block text-[12px] font-medium text-[#5C5C57]">
+                Employee *
+              </label>
               <select
                 value={assignForm.employee_id}
                 onChange={(e) =>
                   setAssignForm({ ...assignForm, employee_id: Number(e.target.value) })
                 }
-                className="w-full rounded-[6px] border border-[#E4E4E0] px-2.5 py-1.5 text-[13px]"
+                className={FORM_SELECT_CLASS}
               >
                 {employees.map((emp) => (
                   <option key={emp.id} value={emp.id}>
@@ -1852,13 +1995,15 @@ export function SetupScreen({
               </select>
             </div>
             <div>
-              <label className="mb-1 block text-[12px] text-[#5C5C57]">Brand & process *</label>
+              <label className="mb-1 block text-[12px] font-medium text-[#5C5C57]">
+                Brand & process *
+              </label>
               <select
                 value={assignForm.process_id}
                 onChange={(e) =>
                   setAssignForm({ ...assignForm, process_id: Number(e.target.value) })
                 }
-                className="w-full rounded-[6px] border border-[#E4E4E0] px-2.5 py-1.5 text-[13px]"
+                className={FORM_SELECT_CLASS}
               >
                 {processes.map((p) => (
                   <option key={p.id} value={p.id}>
@@ -1867,9 +2012,9 @@ export function SetupScreen({
                 ))}
               </select>
             </div>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-2 gap-2.5">
               <div>
-                <label className="mb-1 block text-[12px] text-[#5C5C57]">Role</label>
+                <label className="mb-1 block text-[12px] font-medium text-[#5C5C57]">Role</label>
                 <select
                   value={assignForm.role}
                   onChange={(e) =>
@@ -1878,14 +2023,16 @@ export function SetupScreen({
                       role: e.target.value as "primary" | "backup",
                     })
                   }
-                  className="w-full rounded-[6px] border border-[#E4E4E0] px-2.5 py-1.5 text-[13px]"
+                  className={FORM_SELECT_CLASS}
                 >
                   <option value="primary">Primary</option>
                   <option value="backup">Backup</option>
                 </select>
               </div>
               <div>
-                <label className="mb-1 block text-[12px] text-[#5C5C57]">Priority</label>
+                <label className="mb-1 block text-[12px] font-medium text-[#5C5C57]">
+                  Priority
+                </label>
                 <input
                   type="number"
                   min={1}
@@ -1894,35 +2041,39 @@ export function SetupScreen({
                   onChange={(e) =>
                     setAssignForm({ ...assignForm, priority: Number(e.target.value) })
                   }
-                  className="w-full rounded-[6px] border border-[#E4E4E0] px-2.5 py-1.5 text-[13px] tabular-nums"
+                  className={`${FORM_INPUT_CLASS} tabular-nums`}
                 />
               </div>
             </div>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-2 gap-2.5">
               <div>
-                <label className="mb-1 block text-[12px] text-[#5C5C57]">Effective from</label>
+                <label className="mb-1 block text-[12px] font-medium text-[#5C5C57]">
+                  Effective from
+                </label>
                 <input
                   type="date"
                   value={assignForm.effective_from}
                   onChange={(e) =>
                     setAssignForm({ ...assignForm, effective_from: e.target.value })
                   }
-                  className="w-full rounded-[6px] border border-[#E4E4E0] px-2 py-1.5 text-[12px] tabular-nums"
+                  className={`${FORM_INPUT_CLASS} text-[12px] tabular-nums`}
                 />
               </div>
               <div>
-                <label className="mb-1 block text-[12px] text-[#5C5C57]">Effective to</label>
+                <label className="mb-1 block text-[12px] font-medium text-[#5C5C57]">
+                  Effective to
+                </label>
                 <input
                   type="date"
                   value={assignForm.effective_to}
                   onChange={(e) =>
                     setAssignForm({ ...assignForm, effective_to: e.target.value })
                   }
-                  className="w-full rounded-[6px] border border-[#E4E4E0] px-2 py-1.5 text-[12px] tabular-nums"
+                  className={`${FORM_INPUT_CLASS} text-[12px] tabular-nums`}
                 />
               </div>
             </div>
-            <label className="flex items-center gap-2 text-[13px]">
+            <label className="flex cursor-pointer items-center gap-2 pt-1 text-[13px] text-[#1C1C1A]">
               <input
                 type="checkbox"
                 checked={assignForm.active}
@@ -1931,13 +2082,6 @@ export function SetupScreen({
               />
               Active assignment
             </label>
-            <button
-              type="submit"
-              disabled={saving}
-              className="rounded-[6px] border border-[#1F5C4D] bg-[#1F5C4D] px-3 py-1.5 text-[13px] font-medium text-[#FFFFFF] hover:bg-[#194A3E] disabled:opacity-50"
-            >
-              {saving ? "Saving…" : "Save assignment"}
-            </button>
           </form>
         </SetupDrawer>
       )}
@@ -1946,19 +2090,32 @@ export function SetupScreen({
         <SetupDrawer
           title={ruleForm.id === null ? "Add coverage rule" : "Edit coverage rule"}
           onClose={closeAllDrawers}
+          footer={
+            <>
+              <button type="button" onClick={closeAllDrawers} className={BTN_SECONDARY}>
+                Cancel
+              </button>
+              <button
+                type="submit"
+                form="rule-form"
+                disabled={saving}
+                className={BTN_PRIMARY}
+              >
+                {saving ? "Saving…" : "Save rule"}
+              </button>
+            </>
+          }
         >
-          <form onSubmit={(e) => void submitCoverageRule(e)} className="flex flex-col gap-3">
-            {formError && (
-              <div className="rounded-[6px] border border-[#FECDCA] bg-[#FEF3F2] px-3 py-2 text-[12px] text-[#B42318]">
-                {formError}
-              </div>
-            )}
+          <form id="rule-form" onSubmit={(e) => void submitCoverageRule(e)} className="flex flex-col gap-3.5">
+            {formError && <AlertBanner tone="danger">{formError}</AlertBanner>}
             <div>
-              <label className="mb-1 block text-[12px] text-[#5C5C57]">Process *</label>
+              <label className="mb-1 block text-[12px] font-medium text-[#5C5C57]">
+                Process *
+              </label>
               <select
                 value={ruleForm.process_id}
                 onChange={(e) => setRuleForm({ ...ruleForm, process_id: Number(e.target.value) })}
-                className="w-full rounded-[6px] border border-[#E4E4E0] px-2.5 py-1.5 text-[13px]"
+                className={FORM_SELECT_CLASS}
               >
                 {processes.map((p) => (
                   <option key={p.id} value={p.id}>
@@ -1968,13 +2125,15 @@ export function SetupScreen({
               </select>
             </div>
             <div>
-              <label className="mb-1 block text-[12px] text-[#5C5C57]">Rule type *</label>
+              <label className="mb-1 block text-[12px] font-medium text-[#5C5C57]">
+                Rule type *
+              </label>
               <select
                 value={ruleForm.rule_type}
                 onChange={(e) =>
                   setRuleForm({ ...ruleForm, rule_type: e.target.value as CoverageRuleType })
                 }
-                className="w-full rounded-[6px] border border-[#E4E4E0] px-2.5 py-1.5 text-[13px]"
+                className={FORM_SELECT_CLASS}
               >
                 <option value="default">Default (baseline)</option>
                 <option value="weekday">Weekday override</option>
@@ -1983,11 +2142,13 @@ export function SetupScreen({
             </div>
             {ruleForm.rule_type === "weekday" && (
               <div>
-                <label className="mb-1 block text-[12px] text-[#5C5C57]">Weekday *</label>
+                <label className="mb-1 block text-[12px] font-medium text-[#5C5C57]">
+                  Weekday *
+                </label>
                 <select
                   value={ruleForm.weekday}
                   onChange={(e) => setRuleForm({ ...ruleForm, weekday: Number(e.target.value) })}
-                  className="w-full rounded-[6px] border border-[#E4E4E0] px-2.5 py-1.5 text-[13px]"
+                  className={FORM_SELECT_CLASS}
                 >
                   {WEEKDAYS.map((wd) => (
                     <option key={wd.id} value={wd.id}>
@@ -1999,48 +2160,56 @@ export function SetupScreen({
             )}
             {ruleForm.rule_type === "date" && (
               <div>
-                <label className="mb-1 block text-[12px] text-[#5C5C57]">Specific date *</label>
+                <label className="mb-1 block text-[12px] font-medium text-[#5C5C57]">
+                  Specific date *
+                </label>
                 <input
                   type="date"
                   required
                   value={ruleForm.on_date}
                   onChange={(e) => setRuleForm({ ...ruleForm, on_date: e.target.value })}
-                  className="w-full rounded-[6px] border border-[#E4E4E0] px-2.5 py-1.5 text-[13px] tabular-nums"
+                  className={`${FORM_INPUT_CLASS} tabular-nums`}
                 />
               </div>
             )}
             <div>
-              <label className="mb-1 block text-[12px] text-[#5C5C57]">Minimum staff *</label>
+              <label className="mb-1 block text-[12px] font-medium text-[#5C5C57]">
+                Minimum staff *
+              </label>
               <input
                 type="number"
                 min={0}
                 required
                 value={ruleForm.min_staff}
                 onChange={(e) => setRuleForm({ ...ruleForm, min_staff: Number(e.target.value) })}
-                className="w-full rounded-[6px] border border-[#E4E4E0] px-2.5 py-1.5 text-[13px] tabular-nums"
+                className={`${FORM_INPUT_CLASS} tabular-nums`}
               />
             </div>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-2 gap-2.5">
               <div>
-                <label className="mb-1 block text-[12px] text-[#5C5C57]">Effective from</label>
+                <label className="mb-1 block text-[12px] font-medium text-[#5C5C57]">
+                  Effective from
+                </label>
                 <input
                   type="date"
                   value={ruleForm.effective_from}
                   onChange={(e) => setRuleForm({ ...ruleForm, effective_from: e.target.value })}
-                  className="w-full rounded-[6px] border border-[#E4E4E0] px-2 py-1.5 text-[12px] tabular-nums"
+                  className={`${FORM_INPUT_CLASS} text-[12px] tabular-nums`}
                 />
               </div>
               <div>
-                <label className="mb-1 block text-[12px] text-[#5C5C57]">Effective to</label>
+                <label className="mb-1 block text-[12px] font-medium text-[#5C5C57]">
+                  Effective to
+                </label>
                 <input
                   type="date"
                   value={ruleForm.effective_to}
                   onChange={(e) => setRuleForm({ ...ruleForm, effective_to: e.target.value })}
-                  className="w-full rounded-[6px] border border-[#E4E4E0] px-2 py-1.5 text-[12px] tabular-nums"
+                  className={`${FORM_INPUT_CLASS} text-[12px] tabular-nums`}
                 />
               </div>
             </div>
-            <label className="flex items-center gap-2 text-[13px]">
+            <label className="flex cursor-pointer items-center gap-2 pt-1 text-[13px] text-[#1C1C1A]">
               <input
                 type="checkbox"
                 checked={ruleForm.active}
@@ -2049,13 +2218,6 @@ export function SetupScreen({
               />
               Active rule
             </label>
-            <button
-              type="submit"
-              disabled={saving}
-              className="rounded-[6px] border border-[#1F5C4D] bg-[#1F5C4D] px-3 py-1.5 text-[13px] font-medium text-[#FFFFFF] hover:bg-[#194A3E] disabled:opacity-50"
-            >
-              {saving ? "Saving…" : "Save rule"}
-            </button>
           </form>
         </SetupDrawer>
       )}
@@ -2064,40 +2226,48 @@ export function SetupScreen({
         <SetupDrawer
           title={holidayForm.id === null ? "Add holiday" : "Edit holiday"}
           onClose={closeAllDrawers}
+          footer={
+            <>
+              <button type="button" onClick={closeAllDrawers} className={BTN_SECONDARY}>
+                Cancel
+              </button>
+              <button
+                type="submit"
+                form="holiday-form"
+                disabled={saving}
+                className={BTN_PRIMARY}
+              >
+                {saving ? "Saving…" : "Save holiday"}
+              </button>
+            </>
+          }
         >
-          <form onSubmit={(e) => void submitHoliday(e)} className="flex flex-col gap-3">
-            {formError && (
-              <div className="rounded-[6px] border border-[#FECDCA] bg-[#FEF3F2] px-3 py-2 text-[12px] text-[#B42318]">
-                {formError}
-              </div>
-            )}
+          <form id="holiday-form" onSubmit={(e) => void submitHoliday(e)} className="flex flex-col gap-3.5">
+            {formError && <AlertBanner tone="danger">{formError}</AlertBanner>}
             <div>
-              <label className="mb-1 block text-[12px] text-[#5C5C57]">Holiday date *</label>
+              <label className="mb-1 block text-[12px] font-medium text-[#5C5C57]">
+                Holiday date *
+              </label>
               <input
                 type="date"
                 required
                 value={holidayForm.on_date}
                 onChange={(e) => setHolidayForm({ ...holidayForm, on_date: e.target.value })}
-                className="w-full rounded-[6px] border border-[#E4E4E0] px-2.5 py-1.5 text-[13px] tabular-nums"
+                className={`${FORM_INPUT_CLASS} tabular-nums`}
               />
             </div>
             <div>
-              <label className="mb-1 block text-[12px] text-[#5C5C57]">Holiday name *</label>
+              <label className="mb-1 block text-[12px] font-medium text-[#5C5C57]">
+                Holiday name *
+              </label>
               <input
                 type="text"
                 required
                 value={holidayForm.name}
                 onChange={(e) => setHolidayForm({ ...holidayForm, name: e.target.value })}
-                className="w-full rounded-[6px] border border-[#E4E4E0] px-2.5 py-1.5 text-[13px]"
+                className={FORM_INPUT_CLASS}
               />
             </div>
-            <button
-              type="submit"
-              disabled={saving}
-              className="rounded-[6px] border border-[#1F5C4D] bg-[#1F5C4D] px-3 py-1.5 text-[13px] font-medium text-[#FFFFFF] hover:bg-[#194A3E] disabled:opacity-50"
-            >
-              {saving ? "Saving…" : "Save holiday"}
-            </button>
           </form>
         </SetupDrawer>
       )}

@@ -9,13 +9,47 @@
     font-size: 13px;
     line-height: 1.4;
     font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: antialiased;
   }
 
   * {
     border-color: #e4e4e0;
   }
+
+  button:not(:disabled),
+  select:not(:disabled),
+  [role="button"] {
+    cursor: pointer;
+  }
+
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  button:focus-visible {
+    outline: 2px solid #1f5c4d;
+    outline-offset: 1px;
+  }
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+/* Subtle, calm scrollbars suitable for dense operational tables */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #f7f7f5;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #d4d4ce;
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #b8b8b0;
 }

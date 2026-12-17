@@ -81,6 +81,14 @@ export function CellDetailDrawer({
     setDeltaBanner(null);
   }, [employee.id, dayEntry.on_date]);
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
   const procById = new Map<number, ProcessItem>(
     allProcesses.map((p) => [p.id, p]),
   );
@@ -140,25 +148,31 @@ export function CellDetailDrawer({
 
   return (
     <div
-      className="fixed inset-y-0 right-0 z-50 flex w-[380px] flex-col border-l border-[#E4E4E0] bg-[#FFFFFF] shadow-[0_8px_24px_rgba(28,28,26,0.14)]"
-      role="dialog"
-      aria-label="Assignment details"
+      className="fixed inset-0 z-50 flex justify-end bg-[#1C1C1A]/20"
+      onClick={onClose}
     >
-      <div className="flex items-start justify-between border-b border-[#E4E4E0] px-4 py-3">
-        <div>
-          <div className="text-[14px] font-semibold text-[#1C1C1A]">{employee.name}</div>
-          <div className="text-[12px] text-[#5C5C57] tabular-nums">
-            {employee.pod_name} · {formatDisplayDate(dayEntry.on_date)}
+      <div
+        className="flex h-full w-[400px] max-w-full flex-col border-l border-[#E4E4E0] bg-[#FFFFFF] shadow-[0_8px_24px_rgba(28,28,26,0.14)]"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Assignment details"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-start justify-between border-b border-[#E4E4E0] px-4 py-3">
+          <div>
+            <div className="text-[14px] font-semibold text-[#1C1C1A]">{employee.name}</div>
+            <div className="text-[12px] text-[#5C5C57] tabular-nums">
+              {employee.pod_name} · {formatDisplayDate(dayEntry.on_date)}
+            </div>
           </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] px-2.5 py-1 text-[12px] font-medium text-[#1C1C1A] transition-colors hover:bg-[#F7F7F5]"
+          >
+            Close
+          </button>
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] px-2.5 py-1 text-[12px] text-[#1C1C1A] hover:bg-[#F7F7F5]"
-        >
-          Close
-        </button>
-      </div>
 
       <div className="flex flex-1 flex-col gap-4 overflow-y-auto p-4">
         <div className="grid grid-cols-2 gap-2 rounded-[6px] border border-[#E4E4E0] bg-[#F7F7F5] p-3">
@@ -465,6 +479,7 @@ export function CellDetailDrawer({
             </div>
           </div>
         )}
+      </div>
       </div>
     </div>
   );

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type {
   DailyCoverageSummary,
   EmployeeItem,
@@ -32,6 +32,14 @@ export function DaySummaryDrawer({
 }: DaySummaryDrawerProps) {
   const [tab, setTab] = useState<"working" | "off">("working");
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
   const workingRows = summary.working_employee_ids
     .map((id) => ({
       employee: employeesById.get(id),
@@ -58,28 +66,34 @@ export function DaySummaryDrawer({
 
   return (
     <div
-      className="fixed inset-y-0 right-0 z-50 flex w-[420px] flex-col border-l border-[#E4E4E0] bg-[#FFFFFF] shadow-[0_8px_24px_rgba(28,28,26,0.14)]"
-      role="dialog"
-      aria-label="Day staffing breakdown"
+      className="fixed inset-0 z-50 flex justify-end bg-[#1C1C1A]/20"
+      onClick={onClose}
     >
-      <div className="flex items-start justify-between border-b border-[#E4E4E0] px-4 py-3">
-        <div>
-          <div className="text-[14px] font-semibold text-[#1C1C1A]">
-            {formatDisplayDate(summary.on_date)}
+      <div
+        className="flex h-full w-[420px] max-w-full flex-col border-l border-[#E4E4E0] bg-[#FFFFFF] shadow-[0_8px_24px_rgba(28,28,26,0.14)]"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Day staffing breakdown"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-start justify-between border-b border-[#E4E4E0] px-4 py-3">
+          <div>
+            <div className="text-[14px] font-semibold text-[#1C1C1A]">
+              {formatDisplayDate(summary.on_date)}
+            </div>
+            <div className="text-[12px] text-[#5C5C57] tabular-nums">
+              {summary.holiday_name ? `${summary.holiday_name} · ` : ""}
+              {summary.covered_process_count}/{summary.required_process_count} processes covered
+            </div>
           </div>
-          <div className="text-[12px] text-[#5C5C57] tabular-nums">
-            {summary.holiday_name ? `${summary.holiday_name} · ` : ""}
-            {summary.covered_process_count}/{summary.required_process_count} processes covered
-          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] px-2.5 py-1 text-[12px] font-medium text-[#1C1C1A] transition-colors hover:bg-[#F7F7F5]"
+          >
+            Close
+          </button>
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] px-2.5 py-1 text-[12px] text-[#1C1C1A] hover:bg-[#F7F7F5]"
-        >
-          Close
-        </button>
-      </div>
 
       <div className="grid grid-cols-4 gap-1 border-b border-[#E4E4E0] bg-[#F7F7F5] px-4 py-2 text-[12px] tabular-nums">
         <div>
@@ -209,6 +223,7 @@ export function DaySummaryDrawer({
             ))}
           </div>
         )}
+      </div>
       </div>
     </div>
   );

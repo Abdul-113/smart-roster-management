@@ -7,6 +7,7 @@ import type {
   RepairDiffCellState,
   RepairDiffResponse,
   RosterDayEntry,
+  RosterDayStatus,
   RosterDetailResponse,
   RosterVersionSummary,
 } from "../types/roster";
@@ -15,6 +16,13 @@ import {
   formatDayHeaderParts,
   formatDisplayDate,
 } from "../utils/dateUtils";
+import {
+  AlertBanner,
+  BTN_PRIMARY,
+  SectionDisclosure,
+  StatusBadge,
+  TOOLBAR_CONTROL_CLASS,
+} from "./ui";
 
 const ACTIVE_REPAIR_JOB_STORAGE_KEY = "smart_roster_active_repair_job_id";
 const POLL_INTERVAL_MS = 2000;
@@ -33,6 +41,15 @@ const OFF_LABELS: Record<RosterDayEntry["status"], string> = {
   leave: "Leave",
   comp_off: "Comp off",
   inactive: "Inactive",
+};
+
+const OFF_STATUS_TONE: Record<RosterDayStatus, string> = {
+  working: "border-[#E4E4E0] bg-[#FFFFFF] text-[#1C1C1A]",
+  weekly_off: "border-[#E4E4E0] bg-[#F7F7F5] text-[#5C5C57]",
+  holiday: "border-[#D7DDD9] bg-[#F2F4F3] text-[#45524C]",
+  leave: "border-dashed border-[#C8C8C2] bg-[#F7F7F5] text-[#1C1C1A]",
+  comp_off: "border-[#B9D4CC] bg-[#F3F8F6] text-[#1F5C4D]",
+  inactive: "border-[#E4E4E0] bg-[#F7F7F5] text-[#5C5C57]/75",
 };
 
 function formatCellSummary(cell: RepairDiffCellState | null): string {
@@ -75,7 +92,6 @@ export function RepairPreviewScreen({
     [snapshotVersions],
   );
 
-  // Pick initially displayed repaired roster (active if child, else newest child)
   const initialDiffId = useMemo(() => {
     const active = snapshotVersions.find((rv) => rv.id === selectedRosterId);
     if (active && active.parent_id !== null) return active.id;
@@ -89,7 +105,6 @@ export function RepairPreviewScreen({
     selectedRosterId ?? snapshotVersions[0]?.id ?? 0,
   );
 
-  // Sync defaults when versions change
   useEffect(() => {
     if (
       selectedDiffRosterId === null ||
@@ -109,7 +124,6 @@ export function RepairPreviewScreen({
     }
   }, [snapshotVersions, selectedRosterId, sourceRosterId]);
 
-  // "New leave" form state
   const employees = dataset.master_data.employees;
   const [leaveEmployeeId, setLeaveEmployeeId] = useState<number>(
     employees[0]?.id ?? 1,
@@ -124,7 +138,6 @@ export function RepairPreviewScreen({
   const [repairJob, setRepairJob] = useState<GenerationJobResponse | null>(null);
   const completedJobNotifiedRef = useRef<number | null>(null);
 
-  // Loaded real repair diff + source & repaired grid details
   const [diffLoading, setDiffLoading] = useState<boolean>(false);
   const [diffError, setDiffError] = useState<string | null>(null);
   const [diffData, setDiffData] = useState<RepairDiffResponse | null>(null);
@@ -133,6 +146,7 @@ export function RepairPreviewScreen({
 
   const [gridView, setGridView] = useState<"proposed" | "original">("proposed");
   const [showChangesOnly, setShowChangesOnly] = useState(false);
+  const [showUnchangedGaps, setShowUnchangedGaps] = useState(false);
 
   const weekWindows = useMemo(
     () =>
@@ -144,7 +158,6 @@ export function RepairPreviewScreen({
   );
   const [weekIndex, setWeekIndex] = useState<number>(0);
 
-  // Load real repair diff and source/child rosters whenever selectedDiffRosterId changes
   useEffect(() => {
     if (selectedDiffRosterId === null) {
       setDiffData(null);
@@ -202,7 +215,6 @@ export function RepairPreviewScreen({
     }
   };
 
-  // Resume active repair job polling across browser refreshes
   useEffect(() => {
     const savedId = window.localStorage.getItem(ACTIVE_REPAIR_JOB_STORAGE_KEY);
     if (!savedId) return;
@@ -352,38 +364,28 @@ export function RepairPreviewScreen({
   return (
     <div className="flex h-full flex-col overflow-hidden">
       {/* Header */}
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4E4E0] bg-[#FFFFFF] px-4 py-2.5">
-        <div className="flex items-center gap-3">
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E4E4E0] bg-[#FFFFFF] px-5 py-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
           <h1 className="text-[20px] font-semibold tracking-tight text-[#1C1C1A]">
             Repair preview
           </h1>
           {diffData ? (
             <>
-              <span className="rounded-[6px] border border-[#1F5C4D] bg-[#FFFFFF] px-2 py-0.5 text-[12px] font-medium text-[#1F5C4D] tabular-nums">
-                Source v{diffData.source_roster.version} ({diffData.source_roster.status}) → Draft v
+              <StatusBadge tone="accent">
+                Source v{diffData.source_roster.version} ({diffData.source_roster.status}) → Proposed v
                 {diffData.repaired_roster.version}
-              </span>
-              <span
-                className={`rounded-[6px] border px-2 py-0.5 text-[12px] font-medium tabular-nums ${
-                  diffData.gaps_created.length > 0
-                    ? "border-[#FECDCA] bg-[#FEF3F2] text-[#B42318]"
-                    : "border-[#E4E4E0] bg-[#F7F7F5] text-[#1C1C1A]"
-                }`}
-              >
-                {diffData.gaps_created.length} new gap
-                {diffData.gaps_created.length === 1 ? "" : "s"} ·{" "}
-                {diffData.gaps_resolved.length} resolved ·{" "}
+              </StatusBadge>
+              <StatusBadge tone={diffData.gaps_created.length > 0 ? "danger" : "neutral"}>
+                {diffData.gaps_created.length} created · {diffData.gaps_resolved.length} resolved ·{" "}
                 {diffData.gaps_unchanged.length} unchanged
-              </span>
+              </StatusBadge>
             </>
           ) : (
-            <span className="rounded-[6px] border border-[#E4E4E0] bg-[#F7F7F5] px-2 py-0.5 text-[12px] font-medium text-[#5C5C57]">
-              No repaired draft selected
-            </span>
+            <StatusBadge tone="neutral">No repaired draft selected</StatusBadge>
           )}
         </div>
 
-        <div className="flex items-center gap-2 text-[12px] text-[#5C5C57] tabular-nums">
+        <div className="flex items-center gap-2.5 text-[12px] text-[#5C5C57] tabular-nums">
           {repairedVersions.length > 0 && (
             <select
               aria-label="Select repaired roster diff"
@@ -392,7 +394,7 @@ export function RepairPreviewScreen({
                 const v = Number(e.target.value);
                 if (!Number.isNaN(v)) setSelectedDiffRosterId(v);
               }}
-              className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] px-2 py-0.5 text-[12px] font-medium text-[#1C1C1A]"
+              className={`${TOOLBAR_CONTROL_CLASS} font-medium`}
             >
               {repairedVersions.map((rv) => (
                 <option key={rv.id} value={rv.id}>
@@ -404,21 +406,21 @@ export function RepairPreviewScreen({
           {diffData && (
             <span>
               Effective {formatDisplayDate(diffData.effective_from)} ·{" "}
-              {diffData.frozen_past_count} past entries frozen ·{" "}
-              {diffData.changed_cells.length} changed cells
+              {diffData.frozen_past_count} past frozen ·{" "}
+              {diffData.changed_cells.length} changed
             </span>
           )}
         </div>
       </header>
 
-      {/* New leave & repair form */}
+      {/* New leave & repair request bar */}
       <form
         onSubmit={(e) => void handleSubmitLeaveAndRepair(e)}
-        className="border-b border-[#E4E4E0] bg-[#FFFFFF] px-4 py-2"
+        className="border-b border-[#E4E4E0] bg-[#FFFFFF] px-5 py-2.5"
       >
-        <div className="flex flex-wrap items-end gap-2">
-          <div className="min-w-[140px]">
-            <label className="mb-0.5 block text-[12px] text-[#5C5C57]">
+        <div className="flex flex-wrap items-end gap-2.5">
+          <div className="min-w-[156px]">
+            <label className="mb-1 block text-[12px] font-medium text-[#5C5C57]">
               Source version
             </label>
             <select
@@ -426,7 +428,7 @@ export function RepairPreviewScreen({
               value={sourceRosterId}
               disabled={submitting || isJobRunning}
               onChange={(e) => setSourceRosterId(Number(e.target.value))}
-              className="w-full rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] px-2 py-1 text-[12px] text-[#1C1C1A] tabular-nums"
+              className={`${TOOLBAR_CONTROL_CLASS} w-full tabular-nums`}
             >
               {snapshotVersions.map((rv) => (
                 <option key={rv.id} value={rv.id}>
@@ -436,16 +438,16 @@ export function RepairPreviewScreen({
             </select>
           </div>
 
-          <div className="min-w-[180px] flex-1">
-            <label className="mb-0.5 block text-[12px] text-[#5C5C57]">
-              New leave · Employee
+          <div className="min-w-[190px] flex-1">
+            <label className="mb-1 block text-[12px] font-medium text-[#5C5C57]">
+              Employee
             </label>
             <select
               aria-label="Leave employee"
               value={leaveEmployeeId}
               disabled={submitting || isJobRunning}
               onChange={(e) => setLeaveEmployeeId(Number(e.target.value))}
-              className="w-full rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] px-2 py-1 text-[12px] text-[#1C1C1A]"
+              className={`${TOOLBAR_CONTROL_CLASS} w-full`}
             >
               {employees.map((emp) => (
                 <option key={emp.id} value={emp.id}>
@@ -456,7 +458,9 @@ export function RepairPreviewScreen({
           </div>
 
           <div>
-            <label className="mb-0.5 block text-[12px] text-[#5C5C57]">Starts on</label>
+            <label className="mb-1 block text-[12px] font-medium text-[#5C5C57]">
+              Starts on
+            </label>
             <input
               type="date"
               aria-label="Leave start date"
@@ -468,12 +472,14 @@ export function RepairPreviewScreen({
                 setLeaveStartsOn(e.target.value);
                 if (e.target.value > leaveEndsOn) setLeaveEndsOn(e.target.value);
               }}
-              className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] px-2 py-1 text-[12px] text-[#1C1C1A] tabular-nums"
+              className={`${TOOLBAR_CONTROL_CLASS} tabular-nums`}
             />
           </div>
 
           <div>
-            <label className="mb-0.5 block text-[12px] text-[#5C5C57]">Ends on</label>
+            <label className="mb-1 block text-[12px] font-medium text-[#5C5C57]">
+              Ends on
+            </label>
             <input
               type="date"
               aria-label="Leave end date"
@@ -482,12 +488,14 @@ export function RepairPreviewScreen({
               max={dataset.month_end}
               disabled={submitting || isJobRunning}
               onChange={(e) => setLeaveEndsOn(e.target.value)}
-              className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] px-2 py-1 text-[12px] text-[#1C1C1A] tabular-nums"
+              className={`${TOOLBAR_CONTROL_CLASS} tabular-nums`}
             />
           </div>
 
           <div>
-            <label className="mb-0.5 block text-[12px] text-[#5C5C57]">Type</label>
+            <label className="mb-1 block text-[12px] font-medium text-[#5C5C57]">
+              Leave type
+            </label>
             <select
               aria-label="Leave type"
               value={leaveType}
@@ -495,7 +503,7 @@ export function RepairPreviewScreen({
               onChange={(e) =>
                 setLeaveType(e.target.value as "planned" | "unplanned" | "comp_off")
               }
-              className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] px-2 py-1 text-[12px] text-[#1C1C1A]"
+              className={TOOLBAR_CONTROL_CLASS}
             >
               <option value="unplanned">Unplanned</option>
               <option value="planned">Planned</option>
@@ -506,7 +514,7 @@ export function RepairPreviewScreen({
           <button
             type="submit"
             disabled={submitting || isJobRunning || !sourceRosterId}
-            className="rounded-[6px] border border-[#1F5C4D] bg-[#1F5C4D] px-3 py-1.5 text-[12px] font-medium text-[#FFFFFF] hover:bg-[#194A3E] disabled:cursor-not-allowed disabled:opacity-50"
+            className={BTN_PRIMARY}
           >
             {submitting
               ? "Approving leave…"
@@ -517,16 +525,16 @@ export function RepairPreviewScreen({
         </div>
 
         {formError && (
-          <div className="mt-2 rounded-[6px] border border-[#FECDCA] bg-[#FEF3F2] px-2.5 py-1.5 text-[12px] text-[#B42318]">
+          <AlertBanner tone="danger" className="mt-2.5">
             {formError}
-          </div>
+          </AlertBanner>
         )}
 
         {repairJob && (
-          <div className="mt-1.5 flex items-center gap-3 text-[12px] text-[#5C5C57] tabular-nums">
+          <div className="mt-2 flex flex-wrap items-center gap-3 text-[12px] text-[#5C5C57] tabular-nums">
             <span>
               Repair job #{repairJob.id}:{" "}
-              <strong className="text-[#1C1C1A]">
+              <strong className="font-medium text-[#1C1C1A]">
                 {repairJob.status === "COMPLETED"
                   ? "Completed"
                   : repairJob.status === "FAILED"
@@ -534,92 +542,97 @@ export function RepairPreviewScreen({
                     : `${repairJob.status} (${repairJob.stage})`}
               </strong>
             </span>
-            <span>Elapsed: {repairJob.elapsed_seconds.toFixed(3)} s</span>
+            <span>Elapsed {repairJob.elapsed_seconds.toFixed(2)} s</span>
             {repairJob.solver_status && <span>Outcome: {repairJob.solver_status}</span>}
             {repairJob.error_message && (
-              <span className="text-[#B42318]">{repairJob.error_message}</span>
+              <span className="font-medium text-[#B42318]">{repairJob.error_message}</span>
             )}
           </div>
         )}
       </form>
 
-      {/* Source version & Leave request context strip */}
+      {/* Source & Trigger Context Strip */}
       {diffData && (
-        <div className="border-b border-[#E4E4E0] bg-[#FFFFFF] px-4 py-1.5 text-[12px]">
-          <div className="text-[#5C5C57]">
-            <span className="font-medium text-[#1C1C1A]">Source version: </span>
-            {diffData.source_roster.month} · v{diffData.source_roster.version} (
-            {diffData.source_roster.status}, {diffData.source_roster.solver_status}, unchanged in
-            Neon)
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4E4E0] bg-[#F7F7F5] px-5 py-2 text-[12px]">
+          <div className="flex flex-wrap items-center gap-4">
+            <span className="text-[#5C5C57]">
+              <strong className="font-medium text-[#1C1C1A]">Source version: </strong>
+              {diffData.source_roster.month} · v{diffData.source_roster.version} (
+              {diffData.source_roster.status}, remains immutable)
+            </span>
+            {diffData.leave_request && (
+              <span className="text-[#5C5C57]">
+                <strong className="font-medium text-[#1C1C1A]">Triggering leave: </strong>
+                {diffData.leave_request.employee_name} · {diffData.leave_request.type} leave (
+                {formatDisplayDate(diffData.leave_request.starts_on ?? diffData.effective_from)}
+                {diffData.leave_request.ends_on &&
+                diffData.leave_request.ends_on !== diffData.leave_request.starts_on
+                  ? ` – ${formatDisplayDate(diffData.leave_request.ends_on)}`
+                  : ""}
+                , {diffData.leave_request.status})
+              </span>
+            )}
           </div>
-          {diffData.leave_request && (
-            <div className="mt-0.5 text-[#5C5C57]">
-              <span className="font-medium text-[#1C1C1A]">Leave request: </span>
-              {diffData.leave_request.employee_name} · {diffData.leave_request.type} leave (
-              {formatDisplayDate(diffData.leave_request.starts_on ?? diffData.effective_from)}
-              {diffData.leave_request.ends_on &&
-              diffData.leave_request.ends_on !== diffData.leave_request.starts_on
-                ? ` – ${formatDisplayDate(diffData.leave_request.ends_on)}`
-                : ""}
-              , status: {diffData.leave_request.status})
-            </div>
-          )}
+          <span className="text-[#5C5C57]">
+            Repair produces a proposed draft child version without altering v
+            {diffData.source_roster.version}
+          </span>
         </div>
       )}
 
-      <div className="flex flex-1 flex-col gap-2 overflow-auto p-2">
+      {/* Main Scrollable Area */}
+      <div className="flex flex-1 flex-col gap-3 overflow-auto p-3">
         {diffLoading ? (
-          <div className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] p-4 text-[13px] text-[#5C5C57]">
-            Recomputing repair diff from persisted rosters…
+          <div className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] p-6 text-center text-[13px] text-[#5C5C57]">
+            Computing repair comparison from persisted rosters…
           </div>
         ) : diffError ? (
-          <div className="rounded-[6px] border border-[#FECDCA] bg-[#FEF3F2] p-4 text-[13px] text-[#B42318]">
-            {diffError}
-          </div>
+          <AlertBanner tone="danger">{diffError}</AlertBanner>
         ) : !diffData ? (
-          <div className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] p-4 text-[13px] text-[#5C5C57]">
-            No repaired child roster exists yet. Use the New leave form above to approve leave
-            and run a minimal-change repair against a persisted source version.
+          <div className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] p-6 text-center text-[13px] text-[#5C5C57]">
+            No repaired draft version exists yet. Approve a leave request above to preview its
+            minimal-change repair impact.
           </div>
         ) : (
           <>
             {/* Newly created gaps table */}
             {diffData.gaps_created.length > 0 && (
               <div className="shrink-0 overflow-hidden rounded-[6px] border border-[#FECDCA] bg-[#FFFFFF]">
-                <div className="border-b border-[#FECDCA] bg-[#FEF3F2] px-3 py-1.5 text-[12px] font-medium text-[#B42318]">
-                  Gaps created ({diffData.gaps_created.length})
+                <div className="border-b border-[#FECDCA] bg-[#FEF3F2] px-3.5 py-2 text-[12px] font-medium text-[#B42318] tabular-nums">
+                  Newly created coverage gaps ({diffData.gaps_created.length})
                 </div>
                 <table className="w-full border-collapse text-left text-[12px]">
                   <thead>
                     <tr className="border-b border-[#E4E4E0] bg-[#F7F7F5] text-[#5C5C57]">
-                      <th className="px-3 py-1 font-medium">Date</th>
-                      <th className="px-3 py-1 font-medium">Brand</th>
-                      <th className="px-3 py-1 font-medium">Process</th>
-                      <th className="px-3 py-1 font-medium">Required</th>
-                      <th className="px-3 py-1 font-medium">Assigned</th>
-                      <th className="px-3 py-1 font-medium">Shortfall</th>
-                      <th className="px-3 py-1 font-medium">Reason</th>
+                      <th className="px-3 py-1.5 font-medium">Date</th>
+                      <th className="px-3 py-1.5 font-medium">Brand</th>
+                      <th className="px-3 py-1.5 font-medium">Process</th>
+                      <th className="px-3 py-1.5 text-right font-medium">Required</th>
+                      <th className="px-3 py-1.5 text-right font-medium">Assigned</th>
+                      <th className="px-3 py-1.5 text-right font-medium">Shortfall</th>
+                      <th className="px-3 py-1.5 font-medium">Reason</th>
                     </tr>
                   </thead>
                   <tbody>
                     {diffData.gaps_created.map((g) => (
                       <tr
                         key={`${g.process_id}-${g.on_date}`}
-                        className="border-b border-[#E4E4E0] last:border-b-0"
+                        onClick={() => focusDateWeek(g.on_date)}
+                        className="cursor-pointer border-b border-[#E4E4E0] last:border-b-0 hover:bg-[#FEF3F2]/40"
                       >
-                        <td className="px-3 py-1 font-medium tabular-nums">
+                        <td className="px-3 py-1.5 font-medium tabular-nums">
                           {formatDisplayDate(g.on_date)}
                         </td>
-                        <td className="px-3 py-1 font-medium">{g.brand_name}</td>
-                        <td className="px-3 py-1">{g.process_type}</td>
-                        <td className="px-3 py-1 tabular-nums">{g.required}</td>
-                        <td className="px-3 py-1 font-medium text-[#B42318] tabular-nums">
+                        <td className="px-3 py-1.5 font-medium">{g.brand_name}</td>
+                        <td className="px-3 py-1.5">{g.process_type}</td>
+                        <td className="px-3 py-1.5 text-right tabular-nums">{g.required}</td>
+                        <td className="px-3 py-1.5 text-right font-medium text-[#B42318] tabular-nums">
                           {g.actual}
                         </td>
-                        <td className="px-3 py-1 font-medium text-[#B42318] tabular-nums">
-                          {g.shortfall}
+                        <td className="px-3 py-1.5 text-right font-medium text-[#B42318] tabular-nums">
+                          -{g.shortfall}
                         </td>
-                        <td className="px-3 py-1 text-[#5C5C57]">{g.reason}</td>
+                        <td className="px-3 py-1.5 text-[#5C5C57]">{g.reason}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -627,37 +640,38 @@ export function RepairPreviewScreen({
               </div>
             )}
 
-            {/* Resolved gaps table (if any) */}
+            {/* Resolved gaps table */}
             {diffData.gaps_resolved.length > 0 && (
-              <div className="shrink-0 overflow-hidden rounded-[6px] border border-[#1F5C4D] bg-[#FFFFFF]">
-                <div className="border-b border-[#E4E4E0] bg-[#F7F7F5] px-3 py-1.5 text-[12px] font-medium text-[#1F5C4D]">
-                  Gaps resolved ({diffData.gaps_resolved.length})
+              <div className="shrink-0 overflow-hidden rounded-[6px] border border-[#B9D4CC] bg-[#FFFFFF]">
+                <div className="border-b border-[#B9D4CC] bg-[#F3F8F6] px-3.5 py-2 text-[12px] font-medium text-[#1F5C4D] tabular-nums">
+                  Resolved gaps ({diffData.gaps_resolved.length})
                 </div>
                 <table className="w-full border-collapse text-left text-[12px]">
                   <thead>
                     <tr className="border-b border-[#E4E4E0] bg-[#FFFFFF] text-[#5C5C57]">
-                      <th className="px-3 py-1 font-medium">Date</th>
-                      <th className="px-3 py-1 font-medium">Brand</th>
-                      <th className="px-3 py-1 font-medium">Process</th>
-                      <th className="px-3 py-1 font-medium">Previous shortfall</th>
-                      <th className="px-3 py-1 font-medium">New shortfall</th>
+                      <th className="px-3 py-1.5 font-medium">Date</th>
+                      <th className="px-3 py-1.5 font-medium">Brand</th>
+                      <th className="px-3 py-1.5 font-medium">Process</th>
+                      <th className="px-3 py-1.5 text-right font-medium">Prev shortfall</th>
+                      <th className="px-3 py-1.5 text-right font-medium">New shortfall</th>
                     </tr>
                   </thead>
                   <tbody>
                     {diffData.gaps_resolved.map((g) => (
                       <tr
                         key={`${g.process_id}-${g.on_date}`}
-                        className="border-b border-[#E4E4E0] last:border-b-0"
+                        onClick={() => focusDateWeek(g.on_date)}
+                        className="cursor-pointer border-b border-[#E4E4E0] last:border-b-0 hover:bg-[#F7F7F5]"
                       >
-                        <td className="px-3 py-1 font-medium tabular-nums">
+                        <td className="px-3 py-1.5 font-medium tabular-nums">
                           {formatDisplayDate(g.on_date)}
                         </td>
-                        <td className="px-3 py-1 font-medium">{g.brand_name}</td>
-                        <td className="px-3 py-1">{g.process_type}</td>
-                        <td className="px-3 py-1 tabular-nums">
+                        <td className="px-3 py-1.5 font-medium">{g.brand_name}</td>
+                        <td className="px-3 py-1.5">{g.process_type}</td>
+                        <td className="px-3 py-1.5 text-right tabular-nums">
                           {g.previous_shortfall ?? g.shortfall}
                         </td>
-                        <td className="px-3 py-1 font-medium text-[#1F5C4D] tabular-nums">
+                        <td className="px-3 py-1.5 text-right font-medium text-[#1F5C4D] tabular-nums">
                           {g.new_shortfall ?? 0}
                         </td>
                       </tr>
@@ -667,21 +681,70 @@ export function RepairPreviewScreen({
               </div>
             )}
 
+            {/* Unchanged carried-over gaps (collapsible so full gap picture stays inspectable) */}
+            {diffData.gaps_unchanged.length > 0 && (
+              <div className="shrink-0">
+                <SectionDisclosure
+                  title="Unchanged gaps"
+                  subtitle={`${diffData.gaps_unchanged.length} existing gap${
+                    diffData.gaps_unchanged.length === 1 ? "" : "s"
+                  } carried over from v${diffData.source_roster.version}`}
+                  expanded={showUnchangedGaps}
+                  onToggle={() => setShowUnchangedGaps((prev) => !prev)}
+                  toggleLabel={
+                    showUnchangedGaps
+                      ? `Hide (${diffData.gaps_unchanged.length})`
+                      : `Show (${diffData.gaps_unchanged.length})`
+                  }
+                >
+                  <table className="w-full border-collapse text-left text-[12px]">
+                    <thead>
+                      <tr className="border-b border-[#E4E4E0] bg-[#F7F7F5] text-[#5C5C57]">
+                        <th className="px-3 py-1.5 font-medium">Date</th>
+                        <th className="px-3 py-1.5 font-medium">Brand</th>
+                        <th className="px-3 py-1.5 font-medium">Process</th>
+                        <th className="px-3 py-1.5 text-right font-medium">Shortfall</th>
+                        <th className="px-3 py-1.5 font-medium">Reason</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {diffData.gaps_unchanged.map((g) => (
+                        <tr
+                          key={`${g.process_id}-${g.on_date}`}
+                          onClick={() => focusDateWeek(g.on_date)}
+                          className="cursor-pointer border-b border-[#E4E4E0] last:border-b-0 hover:bg-[#F7F7F5]"
+                        >
+                          <td className="px-3 py-1.5 font-medium tabular-nums">
+                            {formatDisplayDate(g.on_date)}
+                          </td>
+                          <td className="px-3 py-1.5 font-medium">{g.brand_name}</td>
+                          <td className="px-3 py-1.5">{g.process_type}</td>
+                          <td className="px-3 py-1.5 text-right font-medium text-[#B42318] tabular-nums">
+                            -{g.shortfall}
+                          </td>
+                          <td className="px-3 py-1.5 text-[#5C5C57]">{g.reason}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </SectionDisclosure>
+              </div>
+            )}
+
             {/* What changed table */}
             <div className="shrink-0 overflow-hidden rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF]">
-              <div className="flex items-center justify-between border-b border-[#E4E4E0] bg-[#F7F7F5] px-3 py-1.5">
-                <span className="text-[13px] font-medium text-[#1C1C1A]">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4E4E0] bg-[#F7F7F5] px-3.5 py-2">
+                <span className="text-[13px] font-medium text-[#1C1C1A] tabular-nums">
                   What changed ({diffData.changed_cells.length})
                 </span>
                 <span className="text-[12px] text-[#5C5C57]">
-                  Source v{diffData.source_roster.version} stays unchanged · Click a row to focus
-                  that week below
+                  Click a row to jump to that week in the schedule grid below
                 </span>
               </div>
 
               {diffData.changed_cells.length === 0 ? (
-                <div className="px-3 py-2 text-[12px] text-[#5C5C57]">
-                  No assignment changes needed.
+                <div className="px-3.5 py-3 text-[12px] text-[#5C5C57]">
+                  No assignment changes were required.
                 </div>
               ) : (
                 <table className="w-full border-collapse text-left text-[12px]">
@@ -689,8 +752,8 @@ export function RepairPreviewScreen({
                     <tr className="border-b border-[#E4E4E0] bg-[#FFFFFF] text-[#5C5C57]">
                       <th className="px-3 py-1.5 font-medium">Date</th>
                       <th className="px-3 py-1.5 font-medium">Employee</th>
-                      <th className="px-3 py-1.5 font-medium">Before</th>
-                      <th className="px-3 py-1.5 font-medium">After</th>
+                      <th className="px-3 py-1.5 font-medium">Before (v{diffData.source_roster.version})</th>
+                      <th className="px-3 py-1.5 font-medium">After (v{diffData.repaired_roster.version})</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -698,7 +761,7 @@ export function RepairPreviewScreen({
                       <tr
                         key={`${change.employee_id}-${change.on_date}`}
                         onClick={() => focusDateWeek(change.on_date)}
-                        className="cursor-pointer border-b border-[#E4E4E0] last:border-b-0 hover:bg-[#F7F7F5]"
+                        className="cursor-pointer border-b border-[#E4E4E0] transition-colors last:border-b-0 hover:bg-[#F7F7F5]"
                       >
                         <td className="px-3 py-1.5 font-medium tabular-nums">
                           {formatDisplayDate(change.on_date)}
@@ -725,8 +788,8 @@ export function RepairPreviewScreen({
             {/* Full-width week grid with Original / Proposed toggle */}
             {origDetail && propDetail && (
               <div className="flex min-h-[340px] flex-1 flex-col overflow-hidden rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF]">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4E4E0] bg-[#F7F7F5] px-3 py-1.5">
-                  <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4E4E0] bg-[#F7F7F5] px-3.5 py-2">
+                  <div className="flex items-center gap-2.5">
                     <div
                       className="flex rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] p-[2px]"
                       role="group"
@@ -735,9 +798,9 @@ export function RepairPreviewScreen({
                       <button
                         type="button"
                         onClick={() => setGridView("original")}
-                        className={`rounded-[4px] px-2.5 py-0.5 text-[12px] ${
+                        className={`rounded-[4px] px-2.5 py-0.5 text-[12px] transition-colors ${
                           gridView === "original"
-                            ? "bg-[#F7F7F5] font-medium text-[#1F5C4D]"
+                            ? "bg-[#F3F8F6] font-medium text-[#1F5C4D]"
                             : "text-[#5C5C57] hover:text-[#1C1C1A]"
                         }`}
                       >
@@ -746,9 +809,9 @@ export function RepairPreviewScreen({
                       <button
                         type="button"
                         onClick={() => setGridView("proposed")}
-                        className={`rounded-[4px] px-2.5 py-0.5 text-[12px] ${
+                        className={`rounded-[4px] px-2.5 py-0.5 text-[12px] transition-colors ${
                           gridView === "proposed"
-                            ? "bg-[#F7F7F5] font-medium text-[#1F5C4D]"
+                            ? "bg-[#F3F8F6] font-medium text-[#1F5C4D]"
                             : "text-[#5C5C57] hover:text-[#1C1C1A]"
                         }`}
                       >
@@ -762,7 +825,7 @@ export function RepairPreviewScreen({
                         disabled={weekIndex <= 0}
                         onClick={() => setWeekIndex((i) => Math.max(0, i - 1))}
                         aria-label="Previous week"
-                        className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] px-2 py-0.5 text-[13px] hover:bg-[#F7F7F5] disabled:opacity-40"
+                        className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] px-2 py-0.5 text-[13px] transition-colors hover:bg-[#F7F7F5] disabled:opacity-40"
                       >
                         &lt;
                       </button>
@@ -776,7 +839,7 @@ export function RepairPreviewScreen({
                           setWeekIndex((i) => Math.min(weekWindows.length - 1, i + 1))
                         }
                         aria-label="Next week"
-                        className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] px-2 py-0.5 text-[13px] hover:bg-[#F7F7F5] disabled:opacity-40"
+                        className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] px-2 py-0.5 text-[13px] transition-colors hover:bg-[#F7F7F5] disabled:opacity-40"
                       >
                         &gt;
                       </button>
@@ -784,11 +847,11 @@ export function RepairPreviewScreen({
                   </div>
 
                   <div className="flex items-center gap-3">
-                    <span className="inline-flex items-center gap-1 text-[12px] text-[#5C5C57]">
+                    <span className="inline-flex items-center gap-1.5 text-[12px] text-[#5C5C57]">
                       <span className="inline-block h-2.5 w-2.5 rounded-[2px] border border-[#9A5B13] bg-[#FEF8EC]" />
-                      Changed cell (shows Before / After)
+                      Changed cell (Before / After)
                     </span>
-                    <label className="flex cursor-pointer items-center gap-1.5 rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] px-2.5 py-0.5 text-[12px] font-medium text-[#1C1C1A]">
+                    <label className="flex cursor-pointer items-center gap-1.5 rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] px-2.5 py-1 text-[12px] font-medium text-[#1C1C1A] transition-colors hover:border-[#C8C8C2]">
                       <input
                         type="checkbox"
                         checked={showChangesOnly}
@@ -895,7 +958,9 @@ export function RepairPreviewScreen({
                                     isFrozen ? "bg-[#F7F7F5]" : "bg-[#FFFFFF]"
                                   }`}
                                 >
-                                  <div className="truncate rounded-[4px] border border-[#E4E4E0] bg-[#F7F7F5] px-1.5 py-1 text-[12px] text-[#5C5C57]">
+                                  <div
+                                    className={`truncate rounded-[4px] border px-1.5 py-1 text-[12px] ${OFF_STATUS_TONE[activeEntry.status]}`}
+                                  >
                                     {offLabel}
                                   </div>
                                 </td>

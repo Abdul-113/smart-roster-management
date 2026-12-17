@@ -12,6 +12,16 @@ import type {
   ViolationItem,
 } from "../types/roster";
 import { formatDisplayDate } from "../utils/dateUtils";
+import {
+  AlertBanner,
+  BTN_PRIMARY,
+  BTN_SECONDARY,
+  BTN_TABLE_ACTION,
+  SearchIcon,
+  SectionDisclosure,
+  StatusBadge,
+  TOOLBAR_CONTROL_CLASS,
+} from "./ui";
 
 interface ConflictCenterScreenProps {
   dataset: PrototypeDataset;
@@ -43,6 +53,8 @@ interface ConflictTableRow {
   override: ActiveOverrideInfo | null;
 }
 
+type IssueKindFilter = "all" | "gap" | "rules";
+
 const conflictColHelper = createColumnHelper<ConflictTableRow>();
 const prefColHelper = createColumnHelper<ViolationItem>();
 
@@ -59,6 +71,8 @@ export function ConflictCenterScreen({
   const { primary_roster } = dataset;
   const isPublished = rosterStatus === "published";
 
+  const [kindFilter, setKindFilter] = useState<IssueKindFilter>("all");
+  const [searchText, setSearchText] = useState<string>("");
   const [showPreferences, setShowPreferences] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
 
@@ -132,9 +146,31 @@ export function ConflictCenterScreen({
       }
     }
 
-    // Order strictly: gaps first, then hard/breaches
+    // Strict hierarchy: coverage gaps first, then hard/breaches
     return [...gapRows, ...hardRows, ...breachRows];
   }, [primary_roster]);
+
+  const gapRowCount = useMemo(
+    () => mainRows.filter((r) => r.kind === "gap").length,
+    [mainRows],
+  );
+  const ruleRowCount = mainRows.length - gapRowCount;
+
+  const filteredMainRows = useMemo(() => {
+    const q = searchText.trim().toLowerCase();
+    return mainRows.filter((r) => {
+      if (kindFilter === "gap" && r.kind !== "gap") return false;
+      if (kindFilter === "rules" && r.kind === "gap") return false;
+      if (!q) return true;
+      return (
+        r.brandName.toLowerCase().includes(q) ||
+        r.processType.toLowerCase().includes(q) ||
+        r.reason.toLowerCase().includes(q) ||
+        r.cannotCoverText.toLowerCase().includes(q) ||
+        r.replacementText.toLowerCase().includes(q)
+      );
+    });
+  }, [mainRows, kindFilter, searchText]);
 
   const preferenceRows = useMemo(
     () => primary_roster.violations.filter((v) => v.severity === "PREFERENCE"),
@@ -197,32 +233,20 @@ export function ConflictCenterScreen({
   const columns = useMemo(
     () => [
       conflictColHelper.accessor("kind", {
-        header: "Type",
+        header: () => "Type",
         cell: (info) => {
           const kind = info.getValue();
           if (kind === "gap") {
-            return (
-              <span className="inline-block rounded-[4px] border border-[#FECDCA] bg-[#FEF3F2] px-1.5 py-0.5 text-[12px] font-medium text-[#B42318]">
-                Coverage gap
-              </span>
-            );
+            return <StatusBadge tone="danger">Coverage gap</StatusBadge>;
           }
           if (kind === "hard") {
-            return (
-              <span className="inline-block rounded-[4px] border border-[#FECDCA] bg-[#FEF3F2] px-1.5 py-0.5 text-[12px] font-medium text-[#B42318]">
-                Hard rule
-              </span>
-            );
+            return <StatusBadge tone="danger">Hard rule</StatusBadge>;
           }
-          return (
-            <span className="inline-block rounded-[4px] border border-[#F5D08A] bg-[#FEF8EC] px-1.5 py-0.5 text-[12px] font-medium text-[#9A5B13]">
-              Breach
-            </span>
-          );
+          return <StatusBadge tone="warning">Breach</StatusBadge>;
         },
       }),
       conflictColHelper.accessor("onDate", {
-        header: "Date",
+        header: () => "Date",
         cell: (info) => (
           <span className="whitespace-nowrap text-[12px] font-medium text-[#1C1C1A] tabular-nums">
             {formatDisplayDate(info.getValue())}
@@ -230,7 +254,7 @@ export function ConflictCenterScreen({
         ),
       }),
       conflictColHelper.accessor("brandName", {
-        header: "Brand",
+        header: () => "Brand",
         cell: (info) => (
           <span className="whitespace-nowrap text-[13px] font-medium text-[#1C1C1A]">
             {info.getValue()}
@@ -238,7 +262,7 @@ export function ConflictCenterScreen({
         ),
       }),
       conflictColHelper.accessor("processType", {
-        header: "Process",
+        header: () => "Process",
         cell: (info) => (
           <span className="whitespace-nowrap text-[12px] text-[#1C1C1A]">
             {info.getValue()}
@@ -246,44 +270,46 @@ export function ConflictCenterScreen({
         ),
       }),
       conflictColHelper.accessor("required", {
-        header: "Required",
+        header: () => <div className="text-right">Req</div>,
         cell: (info) => (
-          <span className="text-[12px] text-[#1C1C1A] tabular-nums">
+          <div className="text-right text-[12px] text-[#1C1C1A] tabular-nums">
             {info.getValue() ?? "—"}
-          </span>
+          </div>
         ),
       }),
       conflictColHelper.accessor("eligible", {
-        header: "Eligible",
+        header: () => <div className="text-right">Elig</div>,
         cell: (info) => (
-          <span className="text-[12px] text-[#1C1C1A] tabular-nums">
+          <div className="text-right text-[12px] text-[#1C1C1A] tabular-nums">
             {info.getValue() ?? "—"}
-          </span>
+          </div>
         ),
       }),
       conflictColHelper.accessor("assigned", {
-        header: "Assigned",
+        header: () => <div className="text-right">Asgn</div>,
         cell: (info) => {
           const val = info.getValue();
           return (
-            <span
-              className={`text-[12px] font-medium tabular-nums ${
+            <div
+              className={`text-right text-[12px] font-medium tabular-nums ${
                 val !== null ? "text-[#B42318]" : "text-[#1C1C1A]"
               }`}
             >
               {val ?? "—"}
-            </span>
+            </div>
           );
         },
       }),
       conflictColHelper.accessor("reason", {
-        header: "Reason",
+        header: () => "Reason",
         cell: (info) => (
-          <span className="text-[12px] text-[#1C1C1A]">{info.getValue()}</span>
+          <div className="min-w-[180px] text-[12px] leading-[17px] text-[#1C1C1A]">
+            {info.getValue()}
+          </div>
         ),
       }),
       conflictColHelper.accessor("replacementText", {
-        header: "Replacement candidates",
+        header: () => "Replacement candidates",
         cell: (info) => {
           const txt = info.getValue();
           return (
@@ -298,14 +324,16 @@ export function ConflictCenterScreen({
         },
       }),
       conflictColHelper.accessor("cannotCoverText", {
-        header: "Why others cannot cover",
+        header: () => "Why others cannot cover",
         cell: (info) => (
-          <span className="text-[12px] text-[#5C5C57]">{info.getValue()}</span>
+          <div className="min-w-[180px] text-[12px] leading-[17px] text-[#5C5C57]">
+            {info.getValue()}
+          </div>
         ),
       }),
       conflictColHelper.display({
         id: "override_action",
-        header: "Override",
+        header: () => "Override",
         cell: (info) => {
           const row = info.row.original;
           if (!row.overridable) {
@@ -319,11 +347,11 @@ export function ConflictCenterScreen({
             return (
               <div
                 onClick={(e) => e.stopPropagation()}
-                className="min-w-[180px] text-[12px]"
+                className="min-w-[184px] text-[12px]"
               >
-                <span className="inline-block rounded-[4px] border border-[#1F5C4D] bg-[#FFFFFF] px-1.5 py-0.5 text-[12px] font-medium text-[#1F5C4D]">
+                <StatusBadge tone="accent">
                   Overridden · {row.override.override_by}
-                </span>
+                </StatusBadge>
                 <div className="mt-1 text-[#1C1C1A]">{row.override.reason}</div>
                 <div className="text-[#5C5C57] tabular-nums">
                   {new Date(row.override.override_at).toLocaleString()}
@@ -345,18 +373,28 @@ export function ConflictCenterScreen({
               >
                 <input
                   type="text"
-                  placeholder="Manager reason…"
+                  autoFocus
+                  placeholder="Manager override reason…"
                   value={reasonInput}
                   disabled={submittingKey === row.violationKey}
                   onChange={(e) => setReasonInput(e.target.value)}
-                  className="rounded-[4px] border border-[#E4E4E0] bg-[#FFFFFF] px-2 py-1 text-[12px] text-[#1C1C1A]"
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      void handleSaveOverride(row.violationKey);
+                    } else if (e.key === "Escape") {
+                      setEditingKey(null);
+                      setReasonInput("");
+                    }
+                  }}
+                  className="h-[28px] rounded-[4px] border border-[#E4E4E0] bg-[#FFFFFF] px-2 text-[12px] text-[#1C1C1A]"
                 />
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
                     disabled={submittingKey === row.violationKey}
                     onClick={() => void handleSaveOverride(row.violationKey)}
-                    className="rounded-[4px] border border-[#1F5C4D] bg-[#1F5C4D] px-2 py-0.5 text-[12px] font-medium text-[#FFFFFF] hover:bg-[#194A3E] disabled:opacity-50"
+                    className="rounded-[4px] border border-[#1F5C4D] bg-[#1F5C4D] px-2 py-0.5 text-[12px] font-medium text-[#FFFFFF] transition-colors hover:bg-[#194A3E] disabled:opacity-50"
                   >
                     Save
                   </button>
@@ -366,7 +404,7 @@ export function ConflictCenterScreen({
                       setEditingKey(null);
                       setReasonInput("");
                     }}
-                    className="rounded-[4px] border border-[#E4E4E0] bg-[#FFFFFF] px-2 py-0.5 text-[12px] text-[#5C5C57] hover:bg-[#F7F7F5]"
+                    className="rounded-[4px] border border-[#E4E4E0] bg-[#FFFFFF] px-2 py-0.5 text-[12px] text-[#5C5C57] transition-colors hover:bg-[#F7F7F5]"
                   >
                     Cancel
                   </button>
@@ -384,7 +422,7 @@ export function ConflictCenterScreen({
                 setEditingKey(row.violationKey);
                 setReasonInput("");
               }}
-              className="whitespace-nowrap rounded-[4px] border border-[#E4E4E0] bg-[#F7F7F5] px-2 py-0.5 text-[12px] font-medium text-[#1F5C4D] hover:bg-[#FFFFFF]"
+              className={BTN_TABLE_ACTION}
             >
               Override
             </button>
@@ -433,7 +471,7 @@ export function ConflictCenterScreen({
   );
 
   const mainTable = useReactTable({
-    data: mainRows,
+    data: filteredMainRows,
     columns,
     getCoreRowModel: getCoreRowModel(),
   });
@@ -454,28 +492,27 @@ export function ConflictCenterScreen({
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4E4E0] bg-[#FFFFFF] px-4 py-2.5">
-        <div className="flex items-center gap-3">
+      {/* Header */}
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E4E4E0] bg-[#FFFFFF] px-5 py-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
           <h1 className="text-[20px] font-semibold tracking-tight text-[#1C1C1A]">
             Conflict center
           </h1>
-          <span className="rounded-[6px] border border-[#E4E4E0] bg-[#F7F7F5] px-2 py-0.5 text-[12px] font-medium text-[#5C5C57] tabular-nums">
-            v{rosterVersion} · {rosterStatus} · Rev {revision}
-          </span>
+          <StatusBadge tone="neutral">
+            v{rosterVersion} · {rosterStatus}
+          </StatusBadge>
           {isPublished ? (
-            <span className="rounded-[6px] border border-[#1F5C4D] bg-[#FFFFFF] px-2 py-0.5 text-[12px] font-medium text-[#1F5C4D] tabular-nums">
+            <StatusBadge tone="accent">
               Published{publishedAt ? ` · ${new Date(publishedAt).toLocaleDateString()}` : ""}
-            </span>
+            </StatusBadge>
           ) : primary_roster.can_publish ? (
-            <span className="rounded-[6px] border border-[#1F5C4D] bg-[#FFFFFF] px-2 py-0.5 text-[12px] font-medium text-[#1F5C4D]">
-              Ready to publish
-            </span>
+            <StatusBadge tone="accent">Ready to publish</StatusBadge>
           ) : (
-            <span className="rounded-[6px] border border-[#FECDCA] bg-[#FEF3F2] px-2 py-0.5 text-[12px] font-medium text-[#B42318] tabular-nums">
+            <StatusBadge tone={hardCount > 0 || gapRowCount > 0 ? "danger" : "warning"}>
               {hardCount > 0 ? `${hardCount} HARD · ` : ""}
               {pendingBreachCount} un-overridden breach
               {pendingBreachCount === 1 ? "" : "es"} · Publish blocked
-            </span>
+            </StatusBadge>
           )}
         </div>
 
@@ -488,7 +525,7 @@ export function ConflictCenterScreen({
               type="button"
               disabled={!primary_roster.can_publish || publishing || rosterId === null}
               onClick={() => void handlePublishRoster()}
-              className="rounded-[6px] border border-[#1F5C4D] bg-[#1F5C4D] px-3 py-1 text-[12px] font-medium text-[#FFFFFF] hover:bg-[#194A3E] disabled:cursor-not-allowed disabled:opacity-40"
+              className={BTN_PRIMARY}
             >
               {publishing ? "Publishing…" : "Publish roster"}
             </button>
@@ -496,18 +533,64 @@ export function ConflictCenterScreen({
         </div>
       </header>
 
-      <div className="flex-1 overflow-auto p-3">
+      {/* Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4E4E0] bg-[#FFFFFF] px-5 py-2">
+        <div
+          className="flex rounded-[6px] border border-[#E4E4E0] bg-[#F7F7F5] p-[2px]"
+          role="group"
+          aria-label="Filter conflicts by category"
+        >
+          {(
+            [
+              { id: "all", label: `All issues (${mainRows.length})` },
+              { id: "gap", label: `Coverage gaps (${gapRowCount})` },
+              { id: "rules", label: `Breaches & Hard (${ruleRowCount})` },
+            ] as { id: IssueKindFilter; label: string }[]
+          ).map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => setKindFilter(opt.id)}
+              className={`rounded-[4px] px-2.5 py-0.5 text-[12px] tabular-nums transition-colors ${
+                kindFilter === opt.id
+                  ? "bg-[#FFFFFF] font-medium text-[#1F5C4D]"
+                  : "text-[#5C5C57] hover:text-[#1C1C1A]"
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex items-center gap-2">
+          <div className="relative flex items-center">
+            <SearchIcon className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[#5C5C57]" />
+            <input
+              type="search"
+              aria-label="Search conflicts"
+              placeholder="Filter brand, process, or reason…"
+              value={searchText}
+              onChange={(e) => setSearchText(e.target.value)}
+              className={`${TOOLBAR_CONTROL_CLASS} w-[230px] pl-7`}
+            />
+          </div>
+          {searchText && (
+            <button
+              type="button"
+              onClick={() => setSearchText("")}
+              className={BTN_SECONDARY}
+            >
+              Clear
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Main Content */}
+      <div className="flex-1 overflow-auto p-4">
         <div className="flex flex-col gap-3">
-          {actionError && (
-            <div className="rounded-[6px] border border-[#FECDCA] bg-[#FEF3F2] px-3 py-2 text-[12px] text-[#B42318]">
-              {actionError}
-            </div>
-          )}
-          {actionSuccess && (
-            <div className="rounded-[6px] border border-[#1F5C4D] bg-[#FFFFFF] px-3 py-2 text-[12px] font-medium text-[#1F5C4D]">
-              {actionSuccess}
-            </div>
-          )}
+          {actionError && <AlertBanner tone="danger">{actionError}</AlertBanner>}
+          {actionSuccess && <AlertBanner tone="accent">{actionSuccess}</AlertBanner>}
 
           {/* Primary table: Gaps first, then hard/breaches */}
           <div className="overflow-auto rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF]">
@@ -515,11 +598,15 @@ export function ConflictCenterScreen({
               <div className="p-6 text-center text-[13px] text-[#1F5C4D]">
                 No coverage gaps, hard violations, or rest/capacity breaches detected.
               </div>
+            ) : filteredMainRows.length === 0 ? (
+              <div className="p-6 text-center text-[13px] text-[#5C5C57]">
+                No conflicts match the current filter.
+              </div>
             ) : (
               <table className="w-full border-collapse text-left">
-                <thead>
+                <thead className="sticky top-0 z-10 bg-[#F7F7F5]">
                   {mainTable.getHeaderGroups().map((hg) => (
-                    <tr key={hg.id} className="border-b border-[#E4E4E0] bg-[#F7F7F5]">
+                    <tr key={hg.id} className="border-b border-[#E4E4E0]">
                       {hg.headers.map((header) => (
                         <th
                           key={header.id}
@@ -536,7 +623,7 @@ export function ConflictCenterScreen({
                     <tr
                       key={row.id}
                       onClick={() => onJumpToDay(row.original.onDate)}
-                      className="cursor-pointer border-b border-[#E4E4E0] bg-[#FFFFFF] last:border-b-0 hover:bg-[#F7F7F5]"
+                      className="cursor-pointer border-b border-[#E4E4E0] bg-[#FFFFFF] transition-colors last:border-b-0 hover:bg-[#F7F7F5]"
                       title="Jump to this date in Roster grid"
                     >
                       {row.getVisibleCells().map((cell) => (
@@ -551,148 +638,118 @@ export function ConflictCenterScreen({
             )}
           </div>
 
-          {/* Collapsible preferences section */}
-          <div className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF]">
-            <div className="flex items-center justify-between px-3 py-2">
-              <div>
-                <span className="text-[13px] font-medium text-[#1C1C1A]">
-                  Unmet preferences
-                </span>
-                <span className="ml-2 text-[12px] text-[#5C5C57] tabular-nums">
-                  {preferenceRows.length} items · Do not block publishing
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowPreferences((prev) => !prev)}
-                className="rounded-[6px] border border-[#E4E4E0] bg-[#F7F7F5] px-2.5 py-1 text-[12px] font-medium text-[#1F5C4D] hover:bg-[#FFFFFF]"
-              >
-                {showPreferences
-                  ? `Hide preferences (${preferenceRows.length})`
-                  : `Show preferences (${preferenceRows.length})`}
-              </button>
-            </div>
-
-            {showPreferences && (
-              <div className="max-h-[320px] overflow-auto border-t border-[#E4E4E0]">
-                {preferenceRows.length === 0 ? (
-                  <div className="p-4 text-[12px] text-[#5C5C57]">
-                    No unmet soft preferences.
-                  </div>
-                ) : (
-                  <table className="w-full border-collapse text-left">
-                    <thead className="sticky top-0 bg-[#F7F7F5]">
-                      {prefTable.getHeaderGroups().map((hg) => (
-                        <tr key={hg.id} className="border-b border-[#E4E4E0]">
-                          {hg.headers.map((header) => (
-                            <th
-                              key={header.id}
-                              className="px-3 py-1.5 text-[12px] font-medium text-[#5C5C57]"
-                            >
-                              {flexRender(
-                                header.column.columnDef.header,
-                                header.getContext(),
-                              )}
-                            </th>
-                          ))}
-                        </tr>
-                      ))}
-                    </thead>
-                    <tbody>
-                      {prefTable.getRowModel().rows.map((row) => (
-                        <tr
-                          key={row.id}
-                          onClick={() => onJumpToDay(row.original.on_date)}
-                          className="cursor-pointer border-b border-[#E4E4E0] last:border-b-0 hover:bg-[#F7F7F5]"
-                        >
-                          {row.getVisibleCells().map((cell) => (
-                            <td key={cell.id} className="px-3 py-1.5 align-top">
-                              {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                            </td>
-                          ))}
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* Append-only override audit history */}
-          <div className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF]">
-            <div className="flex items-center justify-between px-3 py-2">
-              <div>
-                <span className="text-[13px] font-medium text-[#1C1C1A]">
-                  Override audit history
-                </span>
-                <span className="ml-2 text-[12px] text-[#5C5C57] tabular-nums">
-                  {overrideHistory.length} recorded
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowHistory((prev) => !prev)}
-                className="rounded-[6px] border border-[#E4E4E0] bg-[#F7F7F5] px-2.5 py-1 text-[12px] font-medium text-[#1F5C4D] hover:bg-[#FFFFFF]"
-              >
-                {showHistory
-                  ? `Hide history (${overrideHistory.length})`
-                  : `Show history (${overrideHistory.length})`}
-              </button>
-            </div>
-
-            {showHistory && (
-              <div className="max-h-[260px] overflow-auto border-t border-[#E4E4E0]">
-                {overrideHistory.length === 0 ? (
-                  <div className="p-4 text-[12px] text-[#5C5C57]">
-                    No overrides recorded on this roster version.
-                  </div>
-                ) : (
-                  <table className="w-full border-collapse text-left text-[12px]">
-                    <thead className="sticky top-0 bg-[#F7F7F5] text-[#5C5C57]">
-                      <tr className="border-b border-[#E4E4E0]">
-                        <th className="px-3 py-1.5 font-medium">Status</th>
-                        <th className="px-3 py-1.5 font-medium">Code</th>
-                        <th className="px-3 py-1.5 font-medium">Date</th>
-                        <th className="px-3 py-1.5 font-medium">Reason</th>
-                        <th className="px-3 py-1.5 font-medium">Override by</th>
-                        <th className="px-3 py-1.5 font-medium">Timestamp</th>
+          {/* Collapsible preferences section (collapsed by default) */}
+          <SectionDisclosure
+            title="Unmet preferences"
+            subtitle={`${preferenceRows.length} items · Do not block publishing`}
+            expanded={showPreferences}
+            onToggle={() => setShowPreferences((prev) => !prev)}
+            toggleLabel={
+              showPreferences
+                ? `Hide (${preferenceRows.length})`
+                : `Show (${preferenceRows.length})`
+            }
+          >
+            <div className="max-h-[320px] overflow-auto">
+              {preferenceRows.length === 0 ? (
+                <div className="p-4 text-[12px] text-[#5C5C57]">
+                  No unmet soft preferences.
+                </div>
+              ) : (
+                <table className="w-full border-collapse text-left">
+                  <thead className="sticky top-0 bg-[#F7F7F5]">
+                    {prefTable.getHeaderGroups().map((hg) => (
+                      <tr key={hg.id} className="border-b border-[#E4E4E0]">
+                        {hg.headers.map((header) => (
+                          <th
+                            key={header.id}
+                            className="px-3 py-1.5 text-[12px] font-medium text-[#5C5C57]"
+                          >
+                            {flexRender(
+                              header.column.columnDef.header,
+                              header.getContext(),
+                            )}
+                          </th>
+                        ))}
                       </tr>
-                    </thead>
-                    <tbody>
-                      {overrideHistory.map((item) => (
-                        <tr
-                          key={item.id}
-                          className="border-b border-[#E4E4E0] last:border-b-0"
-                        >
-                          <td className="px-3 py-1.5">
-                            <span
-                              className={`inline-block rounded-[4px] border px-1.5 py-0.5 font-medium ${
-                                item.active
-                                  ? "border-[#1F5C4D] bg-[#FFFFFF] text-[#1F5C4D]"
-                                  : "border-[#E4E4E0] bg-[#F7F7F5] text-[#5C5C57]"
-                              }`}
-                            >
-                              {item.active ? "Active" : "Inactive"}
-                            </span>
+                    ))}
+                  </thead>
+                  <tbody>
+                    {prefTable.getRowModel().rows.map((row) => (
+                      <tr
+                        key={row.id}
+                        onClick={() => onJumpToDay(row.original.on_date)}
+                        className="cursor-pointer border-b border-[#E4E4E0] last:border-b-0 hover:bg-[#F7F7F5]"
+                      >
+                        {row.getVisibleCells().map((cell) => (
+                          <td key={cell.id} className="px-3 py-1.5 align-top">
+                            {flexRender(cell.column.columnDef.cell, cell.getContext())}
                           </td>
-                          <td className="px-3 py-1.5 text-[#1C1C1A]">{item.code}</td>
-                          <td className="px-3 py-1.5 tabular-nums text-[#1C1C1A]">
-                            {formatDisplayDate(item.on_date)}
-                          </td>
-                          <td className="px-3 py-1.5 text-[#1C1C1A]">{item.reason}</td>
-                          <td className="px-3 py-1.5 text-[#5C5C57]">{item.override_by}</td>
-                          <td className="px-3 py-1.5 tabular-nums text-[#5C5C57]">
-                            {new Date(item.override_at).toLocaleString()}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                )}
-              </div>
-            )}
-          </div>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </SectionDisclosure>
+
+          {/* Append-only override audit history (collapsed by default) */}
+          <SectionDisclosure
+            title="Override audit history"
+            subtitle={`${overrideHistory.length} recorded on v${rosterVersion}`}
+            expanded={showHistory}
+            onToggle={() => setShowHistory((prev) => !prev)}
+            toggleLabel={
+              showHistory
+                ? `Hide (${overrideHistory.length})`
+                : `Show (${overrideHistory.length})`
+            }
+          >
+            <div className="max-h-[260px] overflow-auto">
+              {overrideHistory.length === 0 ? (
+                <div className="p-4 text-[12px] text-[#5C5C57]">
+                  No overrides recorded on this roster version.
+                </div>
+              ) : (
+                <table className="w-full border-collapse text-left text-[12px]">
+                  <thead className="sticky top-0 bg-[#F7F7F5] text-[#5C5C57]">
+                    <tr className="border-b border-[#E4E4E0]">
+                      <th className="px-3 py-1.5 font-medium">Status</th>
+                      <th className="px-3 py-1.5 font-medium">Code</th>
+                      <th className="px-3 py-1.5 font-medium">Date</th>
+                      <th className="px-3 py-1.5 font-medium">Reason</th>
+                      <th className="px-3 py-1.5 font-medium">Override by</th>
+                      <th className="px-3 py-1.5 font-medium">Timestamp</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {overrideHistory.map((item) => (
+                      <tr
+                        key={item.id}
+                        className="border-b border-[#E4E4E0] last:border-b-0"
+                      >
+                        <td className="px-3 py-1.5">
+                          <StatusBadge tone={item.active ? "accent" : "neutral"}>
+                            {item.active ? "Active" : "Inactive"}
+                          </StatusBadge>
+                        </td>
+                        <td className="px-3 py-1.5 text-[#1C1C1A]">{item.code}</td>
+                        <td className="px-3 py-1.5 tabular-nums text-[#1C1C1A]">
+                          {formatDisplayDate(item.on_date)}
+                        </td>
+                        <td className="px-3 py-1.5 text-[#1C1C1A]">{item.reason}</td>
+                        <td className="px-3 py-1.5 text-[#5C5C57]">{item.override_by}</td>
+                        <td className="px-3 py-1.5 tabular-nums text-[#5C5C57]">
+                          {new Date(item.override_at).toLocaleString()}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </SectionDisclosure>
         </div>
       </div>
     </div>

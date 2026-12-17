@@ -115,6 +115,7 @@ export function App() {
 
   const gapCount = dataset.primary_roster.coverage_gaps.length;
   const breachCount = dataset.primary_roster.violation_counts_by_severity.BREACH ?? 0;
+  const activeRosterLabel = `${dataset.month} · v${selectedVersionNum}`;
 
   const handleJumpToDay = (isoDate: string) => {
     setFocusDate(isoDate);
@@ -147,6 +148,8 @@ export function App() {
       onSelectScreen={setActiveScreen}
       gapCount={gapCount}
       breachCount={breachCount}
+      activeRosterLabel={activeRosterLabel}
+      activeRosterStatus={selectedStatus}
     >
       {activeScreen === "grid" && (
         <RosterGridScreen
@@ -178,6 +181,8 @@ export function App() {
       {activeScreen === "generate" && (
         <GenerateRosterScreen
           dataset={dataset}
+          rosterVersion={selectedVersionNum}
+          rosterStatus={selectedStatus}
           onOpenGrid={() => setActiveScreen("grid")}
           onOpenConflicts={() => setActiveScreen("conflicts")}
           onGenerationComplete={handleJobResultComplete}

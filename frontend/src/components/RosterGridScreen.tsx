@@ -1,4 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import {
+  ButtonHTMLAttributes,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 import {
   createColumnHelper,
   flexRender,
@@ -17,6 +22,7 @@ import type {
   PatchRosterDayResponse,
   PrototypeDataset,
   RosterDayEntry,
+  RosterDayStatus,
   RosterVersionSummary,
   ViolationItem,
 } from "../types/roster";
@@ -42,6 +48,7 @@ import {
   EmployeeRosterView,
   ProcessRosterView,
 } from "./RosterSubViews";
+import { LockIcon, TOOLBAR_CONTROL_CLASS } from "./ui";
 
 interface RosterGridScreenProps {
   dataset: PrototypeDataset;
@@ -65,6 +72,18 @@ const OFF_STATUS_LABEL: Record<RosterDayEntry["status"], string> = {
   comp_off: "Comp off",
   inactive: "Inactive",
 };
+
+const OFF_STATUS_TONE: Record<RosterDayStatus, string> = {
+  working: "border-[#E4E4E0] bg-[#FFFFFF] text-[#1C1C1A]",
+  weekly_off: "border-[#E4E4E0] bg-[#F7F7F5] text-[#5C5C57]",
+  holiday: "border-[#D7DDD9] bg-[#F2F4F3] text-[#45524C]",
+  leave: "border-dashed border-[#C8C8C2] bg-[#F7F7F5] text-[#1C1C1A]",
+  comp_off: "border-[#B9D4CC] bg-[#F3F8F6] text-[#1F5C4D]",
+  inactive: "border-[#E4E4E0] bg-[#F7F7F5] text-[#5C5C57]/75",
+};
+
+// Reference unused import type safely
+export type _NavBtnProps = ButtonHTMLAttributes<HTMLButtonElement>;
 
 const columnHelper = createColumnHelper<EmployeeItem>();
 
@@ -385,7 +404,7 @@ export function RosterGridScreen({
                 {emp.name}
               </span>
               {isPodLead && (
-                <span className="shrink-0 rounded-[4px] border border-[#1F5C4D] bg-[#FFFFFF] px-1 text-[11px] font-medium text-[#1F5C4D]">
+                <span className="shrink-0 rounded-[4px] border border-[#B9D4CC] bg-[#F3F8F6] px-1.5 text-[12px] font-medium text-[#1F5C4D]">
                   Lead
                 </span>
               )}
@@ -439,10 +458,11 @@ export function RosterGridScreen({
                     ? "border-[#B42318] bg-[#FEF3F2] text-[#B42318]"
                     : breachViolation
                       ? "border-[#9A5B13] bg-[#FEF8EC] text-[#9A5B13]"
-                      : "border-[#E4E4E0] bg-[#F7F7F5] text-[#5C5C57] hover:border-[#1F5C4D]"
+                      : OFF_STATUS_TONE[entry.status]
                 }`}
               >
                 <span className="truncate">{label}</span>
+                {entry.locked && <LockIcon className="ml-auto h-3 w-3 shrink-0 opacity-70" />}
               </button>
             );
           }
@@ -551,8 +571,8 @@ export function RosterGridScreen({
   return (
     <div className="flex h-full flex-col overflow-hidden">
       {/* Header */}
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4E4E0] bg-[#FFFFFF] px-4 py-2.5">
-        <div className="flex items-center gap-3">
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E4E4E0] bg-[#FFFFFF] px-5 py-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
           <h1 className="text-[20px] font-semibold tracking-tight text-[#1C1C1A]">
             {dataset.month === "2027-01" ? "January 2027 roster" : `${dataset.month} roster`}
           </h1>
@@ -566,7 +586,7 @@ export function RosterGridScreen({
                   onSelectRoster(nextId);
                 }
               }}
-              className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] px-2 py-0.5 text-[12px] font-medium text-[#1C1C1A] tabular-nums"
+              className={`${TOOLBAR_CONTROL_CLASS} font-medium tabular-nums`}
             >
               {rosterVersions
                 .filter((rv) => rv.has_input_snapshot)
@@ -578,39 +598,47 @@ export function RosterGridScreen({
             </select>
           )}
           {primary_roster.can_publish ? (
-            <span className="rounded-[6px] border border-[#1F5C4D] bg-[#FFFFFF] px-2 py-0.5 text-[12px] font-medium text-[#1F5C4D]">
+            <span className="inline-flex items-center rounded-[4px] border border-[#B9D4CC] bg-[#F3F8F6] px-2 py-0.5 text-[12px] font-medium text-[#1F5C4D]">
               Valid · Ready to publish
             </span>
-          ) : (
+          ) : primary_roster.total_shortfall > 0 ? (
             <button
               type="button"
               onClick={onNavigateConflicts}
-              className="rounded-[6px] border border-[#FECDCA] bg-[#FEF3F2] px-2 py-0.5 text-[12px] font-medium text-[#B42318] tabular-nums hover:bg-[#FEE4E2]"
+              className="inline-flex items-center rounded-[4px] border border-[#FECDCA] bg-[#FEF3F2] px-2 py-0.5 text-[12px] font-medium text-[#B42318] tabular-nums transition-colors hover:bg-[#FEE4E2]"
             >
               Partial with gaps · {primary_roster.total_shortfall} gap
               {primary_roster.total_shortfall === 1 ? "" : "s"}
             </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onNavigateConflicts}
+              className="inline-flex items-center rounded-[4px] border border-[#F5D08A] bg-[#FEF8EC] px-2 py-0.5 text-[12px] font-medium text-[#9A5B13] tabular-nums transition-colors hover:bg-[#FDEFC7]"
+            >
+              Publish blocked · Review issues
+            </button>
           )}
         </div>
 
-        <div className="flex items-center gap-3 text-[12px] text-[#5C5C57] tabular-nums">
-          <span className="inline-flex items-center gap-1" title="Assigned process block">
+        <div className="flex flex-wrap items-center gap-3 text-[12px] text-[#5C5C57] tabular-nums">
+          <span className="inline-flex items-center gap-1.5" title="Assigned process block">
             <span className="inline-block h-2.5 w-0.5 bg-[#1F5C4D]" />
             Working (C = cover)
           </span>
-          <span className="inline-flex items-center gap-1" title="Uncovered process shortfall">
+          <span className="inline-flex items-center gap-1.5" title="Uncovered process shortfall or hard rule violation">
             <span className="inline-block h-2.5 w-2.5 rounded-[2px] border border-[#FECDCA] bg-[#FEF3F2]" />
-            Coverage gap / Hard rule
+            Gap / Hard rule
           </span>
-          <span className="inline-flex items-center gap-1" title="Weekly off, consecutive days, or capacity breach">
+          <span className="inline-flex items-center gap-1.5" title="Weekly off, consecutive days, or capacity breach">
             <span className="inline-block h-2.5 w-2.5 rounded-[2px] border border-[#9A5B13] bg-[#FEF8EC]" />
-            Rest or capacity breach
+            Rest / capacity breach
           </span>
         </div>
       </header>
 
       {/* Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4E4E0] bg-[#FFFFFF] px-4 py-1.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4E4E0] bg-[#FFFFFF] px-5 py-2">
         <div className="flex items-center gap-2">
           {viewMode === "week" && (
             <div className="flex items-center gap-1">
@@ -710,7 +738,7 @@ export function RosterGridScreen({
                 aria-label="Filter by pod"
                 value={podFilter}
                 onChange={(e) => setPodFilter(e.target.value)}
-                className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] px-2 py-0.5 text-[12px] text-[#1C1C1A]"
+                className={TOOLBAR_CONTROL_CLASS}
               >
                 <option value="all">All pods</option>
                 {master_data.pods.map((pod) => (
@@ -724,7 +752,7 @@ export function RosterGridScreen({
                 aria-label="Filter by brand"
                 value={brandFilter}
                 onChange={(e) => handleBrandChange(e.target.value)}
-                className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] px-2 py-0.5 text-[12px] text-[#1C1C1A]"
+                className={TOOLBAR_CONTROL_CLASS}
               >
                 <option value="all">All brands</option>
                 {master_data.brands.map((brand) => (
@@ -738,7 +766,7 @@ export function RosterGridScreen({
                 aria-label="Filter by process"
                 value={processFilter}
                 onChange={(e) => setProcessFilter(e.target.value)}
-                className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] px-2 py-0.5 text-[12px] text-[#1C1C1A]"
+                className={TOOLBAR_CONTROL_CLASS}
               >
                 <option value="all">All processes</option>
                 {availableProcesses.map((proc) => (
@@ -752,14 +780,14 @@ export function RosterGridScreen({
                 <button
                   type="button"
                   onClick={resetFilters}
-                  className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] px-2 py-0.5 text-[12px] text-[#1F5C4D] hover:bg-[#F7F7F5]"
+                  className={`${TOOLBAR_CONTROL_CLASS} font-medium text-[#1F5C4D] hover:bg-[#F7F7F5]`}
                 >
                   Reset
                 </button>
               )}
 
               <span className="text-[12px] text-[#5C5C57] tabular-nums">
-                Showing {filteredEmployees.length} of {master_data.employees.length}
+                {filteredEmployees.length} of {master_data.employees.length} staff
               </span>
             </>
           )}
@@ -769,7 +797,7 @@ export function RosterGridScreen({
               aria-label="Select pod"
               value={selectedPodId ?? ""}
               onChange={(e) => setSelectedPodId(Number(e.target.value))}
-              className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] px-2 py-0.5 text-[12px] font-medium text-[#1C1C1A]"
+              className={`${TOOLBAR_CONTROL_CLASS} font-medium`}
             >
               {master_data.pods.map((pod) => (
                 <option key={pod.id} value={pod.id}>
@@ -784,7 +812,7 @@ export function RosterGridScreen({
               aria-label="Select brand"
               value={selectedBrandId ?? ""}
               onChange={(e) => setSelectedBrandId(Number(e.target.value))}
-              className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] px-2 py-0.5 text-[12px] font-medium text-[#1C1C1A]"
+              className={`${TOOLBAR_CONTROL_CLASS} font-medium`}
             >
               {master_data.brands.map((brand) => (
                 <option key={brand.id} value={brand.id}>
@@ -807,7 +835,7 @@ export function RosterGridScreen({
                   );
                   if (firstProc) setSelectedProcessId(firstProc.id);
                 }}
-                className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] px-2 py-0.5 text-[12px] font-medium text-[#1C1C1A]"
+                className={`${TOOLBAR_CONTROL_CLASS} font-medium`}
               >
                 {master_data.brands.map((brand) => (
                   <option key={brand.id} value={brand.id}>
@@ -819,7 +847,7 @@ export function RosterGridScreen({
                 aria-label="Select process"
                 value={activeProcess?.id ?? ""}
                 onChange={(e) => setSelectedProcessId(Number(e.target.value))}
-                className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] px-2 py-0.5 text-[12px] font-medium text-[#1C1C1A]"
+                className={`${TOOLBAR_CONTROL_CLASS} font-medium`}
               >
                 {processViewProcesses.map((proc) => (
                   <option key={proc.id} value={proc.id}>
@@ -835,7 +863,7 @@ export function RosterGridScreen({
               aria-label="Select employee"
               value={selectedEmployeeId ?? ""}
               onChange={(e) => setSelectedEmployeeId(Number(e.target.value))}
-              className="rounded-[6px] border border-[#E4E4E0] bg-[#FFFFFF] px-2 py-0.5 text-[12px] font-medium text-[#1C1C1A]"
+              className={`${TOOLBAR_CONTROL_CLASS} font-medium`}
             >
               {master_data.employees.map((emp) => (
                 <option key={emp.id} value={emp.id}>
