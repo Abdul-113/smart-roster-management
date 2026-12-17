@@ -7,9 +7,9 @@ Developed for the DataStraw internship assessment, Smart Roster converts workfor
 ## Project Links
 
 - **GitHub Repository:** [Abdul-113/smart-roster-management](https://github.com/Abdul-113/smart-roster-management)
-- **Live Application:** _Pending Render service URL_
-- **Demo Walkthrough:** _Pending demo video link_
-- **LinkedIn:** _Pending profile link_
+- **Live Application:** https://smart-roster-16z2.onrender.com/
+- **Demo Walkthrough:** https://youtu.be/D_ceSxNuAH8
+- **LinkedIn:** https://www.linkedin.com/in/abdul-rehman-khan-68130328b
 - **Design & Approach:** [Approach Note](#approach-note)
 
 ## Key Capabilities
